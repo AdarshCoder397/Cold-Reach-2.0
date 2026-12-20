@@ -1,0 +1,1 @@
+name,email,smtp_host,smtp_port,smtp_username,smtp_password,use_tls,imap_host,imap_port,imap_use_ssl,daily_limit,is_warming_up
