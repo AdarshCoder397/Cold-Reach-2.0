@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = "sqlite:///" + str(ROOT / ".local" / "coldreach.sqlite")
     LIVE_SEND: bool = False
+    DEMO: bool = False  # Invented sample data, never able to send
+    # Shortest pause between two campaign emails from one inbox. The real pause varies up to double.
+    SEND_GAP_MINUTES: int = 4
     SHEET_ID: str = ""
     SHEET_CAMPAIGN_ID: int = 0
     SHEET_OWNER: str = ""

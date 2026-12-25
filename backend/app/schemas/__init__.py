@@ -1,7 +1,12 @@
 from pydantic import BaseModel, EmailStr, field_validator
-from typing import Optional, List, Dict, Any
+from typing import Annotated, Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
+from pydantic import PlainSerializer
+
+# The database stores UTC without a zone. Say so, or browsers read it as local time.
+UTCTime = Annotated[datetime, PlainSerializer(
+    lambda v: v.isoformat() + ("" if v.tzinfo else "Z"), return_type=str, when_used="json")]
 
 
 # ─── Auth ────────────────────────────────────────────────────────────────────
@@ -16,7 +21,7 @@ class UserOut(BaseModel):
     email: str
     full_name: Optional[str]
     is_active: bool
-    created_at: datetime
+    created_at: UTCTime
     class Config:
         from_attributes = True
 
@@ -97,7 +102,7 @@ class CampaignOut(BaseModel):
     timezone: str
     track_open_rate: bool
     track_reply_rate: bool
-    created_at: datetime
+    created_at: UTCTime
     lead_count: Optional[int] = 0
     sent_count: Optional[int] = 0
     reply_count: Optional[int] = 0
@@ -140,7 +145,7 @@ class EmailAccountOut(BaseModel):
     warmup_start_date: Optional[str]
     health_status: str
     provider: str
-    created_at: datetime
+    created_at: UTCTime
     class Config:
         from_attributes = True
 
@@ -230,7 +235,7 @@ class LeadOut(BaseModel):
     current_step: int
     custom_fields: Optional[Dict[str, Any]] = {}
     sequence_id: Optional[int] = None
-    created_at: datetime
+    created_at: UTCTime
     class Config:
         from_attributes = True
 
@@ -247,7 +252,7 @@ class MessageOut(BaseModel):
     direction: str
     subject: Optional[str]
     body: str
-    timestamp: datetime
+    timestamp: UTCTime
     class Config:
         from_attributes = True
 
@@ -255,7 +260,7 @@ class ConversationOut(BaseModel):
     id: int
     lead: LeadOut
     campaign_id: int
-    last_message_at: Optional[datetime]
+    last_message_at: Optional[UTCTime]
     has_unread: bool
     messages: List[MessageOut] = []
     class Config:
@@ -281,9 +286,9 @@ class ActivityEventOut(BaseModel):
     lead_name: Optional[str]
     sequence_step: Optional[int]
     email_account: Optional[str]
-    scheduled_for: Optional[datetime]
-    sent_at: Optional[datetime]
-    timestamp: datetime
+    scheduled_for: Optional[UTCTime]
+    sent_at: Optional[UTCTime]
+    timestamp: UTCTime
     cancel_reason: Optional[str]
     error_message: Optional[str]
     is_sent: Optional[bool]

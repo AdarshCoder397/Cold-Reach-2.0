@@ -82,7 +82,7 @@ def dispatch(db, sid):
     from datetime import timedelta
     from app.models import (ScheduledEmail, Lead, LeadStatus, EmailAccount, SequenceStep,
         Campaign, CampaignStatus, InboxCursor, Dispatch, User, CampaignEmailAccount)
-    from app.services.campaign_engine import window, eligible_at, room, usage, sender, utc
+    from app.services.campaign_engine import window, eligible_at, room, usage, sender, utc, Firms
     from app.services.safety import blocked
     from app.services.email_sender import send_email_via_smtp
     from sqlalchemy import update
@@ -127,6 +127,15 @@ def dispatch(db, sid):
     if not follow and (sender(db, lead) or db.query(Dispatch).filter_by(
             owner_id=owner, address=addr, step_number=1).first()):
         return cancel("duplicate_first_touch")
+    from app.models.workspace import Preferences
+    prefs = db.get(Preferences, owner)
+    if Firms(db, owner, now, (prefs.rules or {}).get("one_per_firm", True) if prefs else True).busy(lead, follow):
+        return cancel("colleague_active")
+    # Wait, without giving up the slot, so one inbox never sends in a burst.
+    import random
+    gap = settings.SEND_GAP_MINUTES * random.Random(se.id).uniform(1, 2)
+    if a.last_sent_at and now - utc(a.last_sent_at) < timedelta(minutes=gap):
+        return False
     cursor = db.get(InboxCursor, a.id)
     if not cursor or cursor.error or not cursor.checked or now - cursor.checked > timedelta(minutes=6):
         return False

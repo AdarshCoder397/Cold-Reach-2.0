@@ -11,6 +11,11 @@ export const api = async (method, path, body) => {
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
+  if (res.status === 401 && getToken() && !path.startsWith("/auth/")) {
+    // The session ended: sign in again rather than leave a broken screen.
+    localStorage.removeItem("token");
+    window.location.reload();
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(

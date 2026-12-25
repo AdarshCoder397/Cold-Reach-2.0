@@ -1,3 +1,4 @@
+import { ask } from "./ui";
 import { useRef, useEffect, useState } from "react";
 
 // Camera access only begins after a deliberate click. No uploads or server calls.
@@ -73,10 +74,10 @@ export default function Recorder({ body, close, say }) {
       <div className="cr-row">
         <button
           disabled={status === "requesting" || status === "recording"}
-          onClick={() => {
+          onClick={async () => {
             if (
               !url ||
-              confirm("Close the recording? Save the file first to keep it.")
+              await ask("Close the recording? Save the file first to keep it.")
             )
               close();
           }}

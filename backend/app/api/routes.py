@@ -1,3 +1,4 @@
+import logging
 """
 All API routes. Organized by resource.
 """
@@ -92,6 +93,14 @@ def register(payload: UserCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(user)
     return user
+
+
+@router.get("/auth/demo")
+def demo_session(db: Session = Depends(get_db)):
+    """Opens the sample workspace without a password. Does nothing outside demo mode."""
+    from app.core.config import settings
+    user = db.query(User).first() if settings.DEMO and not settings.LIVE_SEND else None
+    return {"access_token": create_access_token({"sub": str(user.id)}) if user else None}
 
 
 @router.post("/auth/login", response_model=Token)
@@ -1118,8 +1127,10 @@ def bulk_update_accounts(
                 if campaign and campaign.status == CampaignStatus.ACTIVE:
                     try:
                         recalculate_campaign_schedule(db, campaign.id)
+                        db.commit()
                     except Exception:
-                        pass
+                        db.rollback()
+                        logging.getLogger(__name__).exception("Campaign %s was not rescheduled", campaign.id)
 
     return {"message": f"Successfully updated {updated_count} email accounts", "updated_count": updated_count}
 
@@ -1179,8 +1190,10 @@ def update_account(
             if campaign and campaign.status == CampaignStatus.ACTIVE:
                 try:
                     recalculate_campaign_schedule(db, campaign.id)
-                except Exception as e:
-                    pass
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    logging.getLogger(__name__).exception("Campaign %s was not rescheduled", campaign.id)
  
     return account
 
@@ -1225,8 +1238,10 @@ def delete_account(account_id: int, db: Session = Depends(get_db), user: User = 
         if campaign and campaign.status == CampaignStatus.ACTIVE:
             try:
                 recalculate_campaign_schedule(db, campaign.id)
-            except Exception as e:
-                pass
+                db.commit()
+            except Exception:
+                db.rollback()
+                logging.getLogger(__name__).exception("Campaign %s was not rescheduled", campaign.id)
 
 
 
@@ -1495,7 +1510,8 @@ def get_inbox(
 
 @router.get("/inbox/{conversation_id}", response_model=ConversationOut)
 def get_conversation(conversation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    conv = db.query(Conversation).get(conversation_id)
+    conv = db.query(Conversation).join(Campaign, Conversation.campaign_id == Campaign.id).filter(
+        Conversation.id == conversation_id, Campaign.owner_id == user.id).first()
     if not conv:
         raise HTTPException(404, "Conversation not found")
     # Mark as read
@@ -1925,9 +1941,14 @@ async def upload_attachment(
 
     _get_campaign_or_404(db, campaign_id, user.id)
 
-    # Create upload directory
-    upload_dir = f"/tmp/coldreach-attachments/{campaign_id}"
-    os.makedirs(upload_dir, exist_ok=True)
+    if sequence_step_id is not None and not db.query(SequenceStep).join(Sequence).filter(
+            SequenceStep.id == sequence_step_id, Sequence.campaign_id == campaign_id).first():
+        raise HTTPException(404, "Sequence step not found")
+
+    # Kept beside the database, so a restart cannot lose them.
+    from app.core.config import ROOT
+    upload_dir = str(ROOT / ".local" / "attachments" / str(campaign_id))
+    os.makedirs(upload_dir, mode=0o700, exist_ok=True)
 
     # Generate unique filename
     ext = file.filename.split(".")[-1] if "." in file.filename else ""

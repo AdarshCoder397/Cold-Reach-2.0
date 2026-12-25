@@ -2,20 +2,24 @@ import Recorder from "./Recorder";
 import { useState, useEffect } from "react";
 import { ws } from "./api";
 import { Heading, money, local } from "./Workspace";
+import { ask, Avatar, Fit, Tag } from "./ui";
+import Verify, { Check } from "./Verify";
 
-export function People({ d, edit, user }) {
+export function People({ d, edit, user, refresh }) {
+  const [check, checked] = useState("");
   const key = "crFilter" + user.id;
   const initial = JSON.parse(localStorage.getItem(key) || "{}");
   const [q, query] = useState(initial.q || ""),
     [stage, filter] = useState(initial.stage || ""),
     [threshold, min] = useState(initial.threshold || 0),
-    [sort, order] = useState("score"),
+    [sort, order] = useState("fit"),
     [limit, more] = useState(100);
   const list = d.contacts
     .filter(
       (x) =>
         (!stage || x.stage === stage) &&
-        x.score >= threshold &&
+        (!check || x.check === check) &&
+        x.fit >= threshold &&
         [x.name, x.company, x.email, x.tags]
           .join(" ")
           .toLowerCase()
@@ -42,6 +46,7 @@ export function People({ d, edit, user }) {
           ＋ Add contact
         </button>
       </Heading>
+      <Verify refresh={refresh} show={checked} active={check} />
       <div className="cr-card">
         <div className="cr-tools">
           <input
@@ -56,9 +61,9 @@ export function People({ d, edit, user }) {
             ))}
           </select>
           <select value={threshold} onChange={(e) => min(+e.target.value)}>
-            {[0, 50, 70, 80, 90].map((n) => (
+            {[0, 55, 65, 75, 85].map((n) => (
               <option key={n} value={n}>
-                {n ? "Score ≥ " + n : "Any score"}
+                {n ? "Fit " + n + " or more" : "Any fit"}
               </option>
             ))}
           </select>
@@ -94,15 +99,16 @@ export function People({ d, edit, user }) {
                 {[
                   "name",
                   "company",
-                  "score",
+                  "check",
+                  "fit",
                   "stage",
                   "value",
                   "due",
                   "status",
                 ].map((k) => (
-                  <th key={k} onClick={() => k !== "status" && order(k)}>
-                    {k}
-                    {sort === k ? " •" : ""}
+                  <th key={k} aria-sort={sort === k ? (typeof d.contacts[0]?.[k] === "number" ? "descending" : "ascending") : undefined} onClick={() => k !== "status" && order(k)}>
+                    {k === "due" ? "Next action" : k === "check" ? "Email" : k[0].toUpperCase() + k.slice(1)}
+                    {sort === k ? " ↓" : ""}
                   </th>
                 ))}
               </tr>
@@ -111,26 +117,28 @@ export function People({ d, edit, user }) {
               {list.slice(0, limit).map((x) => (
                 <tr key={x.id} onClick={() => edit(x.id)}>
                   <td>
-                    <button className="cr-link">{x.name || x.email}</button>
-                    <small>{x.email}</small>
+                    <span className="cr-row cr-person"><Avatar name={x.name || x.email} /><span>
+                      <button className="cr-link">{x.name || x.email}</button>
+                      <small>{x.role || x.email}</small></span></span>
                   </td>
                   <td>{x.company || "—"}</td>
+                  <td><Check x={x} /></td>
                   <td>
-                    <b>{x.score}</b>
+                    <Fit value={x.fit} />
                   </td>
                   <td>{x.stage}</td>
-                  <td>{money(x.value)}</td>
+                  <td>{x.value ? money(x.value) : "—"}</td>
                   <td>{x.due || "—"}</td>
                   <td>
-                    <span className="cr-tag">
+                    <Tag kind={x.suppressed ? "bad" : x.hold ? "wait" : x.permitted ? "good" : ""}>
                       {x.suppressed
-                        ? "Suppressed"
+                        ? "Blocked"
                         : x.hold
                           ? "On hold"
                           : x.permitted
                             ? "Permission logged"
-                            : "Unverified"}
-                    </span>
+                            : "No permission"}
+                    </Tag>
                   </td>
                 </tr>
               ))}
@@ -152,6 +160,7 @@ export function People({ d, edit, user }) {
 }
 
 export function Pipeline({ d, edit, run }) {
+  const [open, widen] = useState({});
   return (
     <>
       <Heading
@@ -162,7 +171,8 @@ export function Pipeline({ d, edit, run }) {
       </Heading>
       <div className="cr-board">
         {d.stages.map((stage, i) => {
-          const rows = d.contacts.filter((p) => p.stage === stage);
+          const rows = d.contacts.filter((p) => p.stage === stage).sort((a, b) => b.value - a.value || b.fit - a.fit);
+          const shown = open[stage] || 12;
           return (
             <section
               key={stage}
@@ -181,23 +191,16 @@ export function Pipeline({ d, edit, run }) {
                 <h2>
                   <i
                     style={{
-                      background: [
-                        "#92a1bd",
-                        "#7598e9",
-                        "#8271ee",
-                        "#dfa353",
-                        "#c47bb6",
-                        "#25a885",
-                        "#cc7777",
-                      ][i],
+                      background: ["#9aaaa3","#6f9d8d","#3f8671","#c48a2c","#8a6f3f","#144a3e","#b0645c"][i],
                     }}
                   />
                   {stage}
                 </h2>
                 <small>{rows.length}</small>
               </div>
-              <p>{money(rows.reduce((a, b) => a + b.value, 0))}</p>
-              {rows.map((x) => (
+              <p>{rows.some((x) => x.value) ? money(rows.reduce((a, b) => a + b.value, 0)) : "No value set"}</p>
+              {!rows.length && <p className="cr-drop">Drop a deal here</p>}
+              {rows.slice(0, shown).map((x) => (
                 <button
                   draggable
                   onDragStart={(e) => e.dataTransfer.setData("contact", x.id)}
@@ -207,13 +210,12 @@ export function Pipeline({ d, edit, run }) {
                   <b>{x.name || x.email}</b>
                   <small>{x.company || x.email}</small>
                   <div className="cr-between">
-                    {money(x.value)}
-                    <small>
-                      {x.suppressed ? "Suppressed" : x.due || "No date"}
-                    </small>
+                    {x.value ? money(x.value) : <Fit value={x.fit} />}
+                    {(x.suppressed || x.due) && <small>{x.suppressed ? "Blocked" : x.due}</small>}
                   </div>
                 </button>
               ))}
+              {rows.length > shown && <button className="cr-more" onClick={() => widen({ ...open, [stage]: shown + 25 })}>Show more of {rows.length}</button>}
             </section>
           );
         })}
@@ -242,6 +244,8 @@ export function Editor({ cid, edit, run, say, d }) {
       </div>
     );
   const update = (k, v) => set({ ...x, [k]: v });
+  const row = d.contacts.find((c) => c.id === cid);
+  const colleagues = row?.firm ? d.contacts.filter((c) => c.firm === row.firm && c.id !== cid) : [];
   function field(k, label, type = "text") {
     const attr = {
       value: x[k] ?? "",
@@ -304,6 +308,19 @@ export function Editor({ cid, edit, run, say, d }) {
           {field("name", "Full name")}
           {field("company", "Company")}
         </div>
+        {row && (
+          <section className="cr-why">
+            <div className="cr-between"><h2>Why this person</h2><Fit value={row.fit} /></div>
+            {row.role && <p>{row.role}{row.workflow ? ". Best workflow to offer: " + row.workflow : ""}</p>}
+            <ul>{row.why.map(([n, t]) => <li key={t}><span>{t}</span><small>+{n}</small></li>)}</ul>
+            {!!colleagues.length && (
+              <details><summary>{colleagues.length} more at this firm, contacted one at a time</summary>
+                {colleagues.map((c) => <button type="button" className="cr-item" key={c.id} onClick={() => edit(c.id)}>{c.name || c.email}<Fit value={c.fit} /></button>)}</details>
+            )}
+          </section>
+        )}
+        {row && <p className="cr-row"><Check x={row} /><small>{row.check_note}</small></p>}
+        {!!cid && <Emails cid={cid} />}
         {cid !== 0 && (
           <>
             <div className="cr-two">
@@ -321,6 +338,11 @@ export function Editor({ cid, edit, run, say, d }) {
               {field("value", "Deal value · USD", "number")}
               {field("due", "Next action date", "date")}
               {field("tags", "Tags")}
+            </div>
+            <div className="cr-row cr-offers">
+              {Object.entries(d.offers).map(([name, price]) => (
+                <button type="button" key={name} aria-pressed={x.value === price} onClick={() => update("value", price)}>{name} · {money(price)}</button>
+              ))}
             </div>
             {field("permission", "Permission record · source and date")}
             {field("notes", "Notes and next action", "area")}
@@ -408,7 +430,7 @@ export function Editor({ cid, edit, run, say, d }) {
                 className="danger"
                 onClick={async () => {
                   if (
-                    confirm(
+                    await ask(
                       "Permanently suppress this recipient in every campaign?",
                     ) &&
                     (await run(
@@ -432,6 +454,24 @@ export function Editor({ cid, edit, run, say, d }) {
       </form>
     </div>
   );
+}
+
+function Emails({ cid }) {
+  const [list, set] = useState(null);
+  useEffect(() => { ws("/contacts/" + cid + "/emails").then(set).catch(() => set([])); }, [cid]);
+  if (!list?.length) return null;
+  return list.map((c) => (
+    <details className="cr-emails" key={c.campaign}>
+      <summary>Read the {c.steps.length} emails they get</summary>
+      <p>{c.campaign}{c.variant ? " · " + c.variant : ""}</p>
+      {c.steps.map((s) => (
+        <article key={s.step}>
+          <small>{s.sent ? "Sent" : s.step === 1 ? "First email" : "After " + s.wait + " days without a reply"}</small>
+          <b>{s.subject}</b><div>{s.body}</div>
+        </article>
+      ))}
+    </details>
+  ));
 }
 
 export function Studio({ d, run, say, edit, user }) {

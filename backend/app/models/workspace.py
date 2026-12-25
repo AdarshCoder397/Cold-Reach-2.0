@@ -49,3 +49,16 @@ class QueueReview(Base):
     owner = Column(Integer, index=True)
     fingerprint = Column(String(64))
     approved = Column(DateTime, default=datetime.utcnow)
+
+
+class EmailCheck(Base):
+    """Whether a mailbox exists. One result per address, shared by every campaign."""
+    __tablename__ = 'email_checks'
+    id = Column(Integer, primary_key=True)
+    owner = Column(Integer, nullable=False)
+    email = Column(String(320), nullable=False)
+    status = Column(String(12), nullable=False)
+    reason = Column(String(200), default="")
+    source = Column(String(30), default="")
+    checked = Column(DateTime, default=datetime.utcnow)
+    __table_args__ = (Index("one_check_per_address", "owner", "email", unique=True),)

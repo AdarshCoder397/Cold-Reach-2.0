@@ -11,6 +11,7 @@ Key behaviours:
 import logging
 import math
 import random
+import re
 from datetime import datetime, timedelta
 from typing import List, Optional
 from sqlalchemy.orm import Session
@@ -103,18 +104,18 @@ def _evaluate_account_health(db: Session, campaign: Campaign):
         if not cea.is_active:
             continue
         account = cea.email_account
-        sends = max(account.sends_this_week, 1)
-
-        bounce_rate = account.bounces_this_week / sends
-        failure_rate = account.failures_this_week / sends
+        bounces, failures = account.bounces_this_week, account.failures_this_week
+        bounce_rate = bounces / max(account.sends_this_week, 1)
+        failure_rate = failures / max(account.sends_this_week + failures, 1)
 
         prev_status = account.health_status
 
         if account.is_warming_up:
             account.health_status = "WARMING"
-        elif bounce_rate >= BOUNCE_RATE_PAUSE or failure_rate >= FAILURE_RATE_PAUSE:
+        # One bad address is not a pattern: require a few before acting on the rate.
+        elif (bounces >= 3 and bounce_rate >= BOUNCE_RATE_PAUSE) or (failures >= 3 and failure_rate >= FAILURE_RATE_PAUSE):
             account.health_status = "PAUSED"
-        elif bounce_rate >= BOUNCE_RATE_THROTTLE or failure_rate >= FAILURE_RATE_THROTTLE:
+        elif (bounces >= 2 and bounce_rate >= BOUNCE_RATE_THROTTLE) or (failures >= 2 and failure_rate >= FAILURE_RATE_THROTTLE):
             account.health_status = "THROTTLED"
         else:
             account.health_status = "HEALTHY"
@@ -175,6 +176,7 @@ from collections import Counter
 from datetime import time, timezone
 from zoneinfo import ZoneInfo
 from app.models import Dispatch, EmailEvent, EmailEventType
+from app.services.verify import is_dead
 from app.services.safety import blocked
 
 
@@ -211,6 +213,54 @@ def sender(db, lead):
     event = db.query(EmailEvent).filter_by(lead_id=lead.id, event_type=EmailEventType.SENT).order_by(
         EmailEvent.timestamp, EmailEvent.id).first()
     return event.email_account_id if event else None
+
+
+# ── One conversation per firm ─────────────────────────────────────────────────
+
+ONE_PER_FIRM = True
+FIRM_WAIT = timedelta(days=14)   # Quiet time after a colleague's last email
+SHARED_DOMAINS = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
+                  "ymail.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com", "zoho.com",
+                  "gmx.com", "mail.com", "uol.com.br", "bol.com.br", "eim.ae", "emirates.net.ae"}
+ANSWERED = {LeadStatus.REPLIED, LeadStatus.INTERESTED, LeadStatus.MEETING_BOOKED, LeadStatus.NOT_INTERESTED,
+            LeadStatus.UNSUBSCRIBED, LeadStatus.OPTED_OUT, LeadStatus.DO_NOT_CONTACT}
+
+
+def firm_key(address, company):
+    """Colleagues share a mail domain. On public mail services, fall back to the firm's name."""
+    domain = address.strip().lower().rpartition("@")[2]
+    if domain not in SHARED_DOMAINS:
+        return domain
+    name = re.sub(r"\b(llc|l\.l\.c|ltd|limited|inc|fzco|fze|fz)\b|[^\w\s]", " ", (company or "").lower())
+    return "name:" + " ".join(name.split()) if name.strip() else None
+
+
+class Firms:
+    """Who at each firm has been contacted, so colleagues never hear from us at once."""
+    def __init__(self, db, owner, now, enabled=True):
+        self.now, self.people = now, {}
+        self.enabled = ONE_PER_FIRM and enabled
+        if not self.enabled:
+            return
+        rows = db.query(Lead.email, Lead.company, Lead.status, Lead.contacted_at).join(Campaign).filter(
+            Campaign.owner_id == owner, Lead.status != LeadStatus.NEW)
+        for address, company, status, contacted in rows:
+            self.add(address, company, status, contacted)
+
+    def add(self, address, company, status, contacted):
+        if self.enabled and (key := firm_key(address, company)):
+            self.people.setdefault(key, []).append((address.lower(), status, contacted))
+
+    def busy(self, lead, follow):
+        for address, status, contacted in self.people.get(firm_key(lead.email, lead.company), ()):
+            if address == lead.email.lower():
+                continue
+            if status in ANSWERED:
+                return True
+            recent = contacted and self.now - utc(contacted) < FIRM_WAIT
+            if not follow and recent and status in (LeadStatus.CONTACTED, LeadStatus.OUT_OF_OFFICE):
+                return True
+        return False
 
 
 def limits(c):
@@ -288,6 +338,11 @@ def _schedule_campaign_emails(db, campaign):
         if utc(se.scheduled_for) < end:
             reserve(counts, se.email_account_id, step.step_number > 1, c.id)
 
+    firms = Firms(db, c.owner_id, now, (prefs.rules or {}).get("one_per_firm", True) if prefs else True)
+    for queued in db.query(Lead).join(ScheduledEmail).join(Campaign, Campaign.id == Lead.campaign_id).filter(
+            Campaign.owner_id == c.owner_id, Lead.status == LeadStatus.NEW,
+            ScheduledEmail.is_sent == False, ScheduledEmail.is_cancelled == False):
+        firms.add(queued.email, queued.company, LeadStatus.CONTACTED, now)
     planned = []
     for follow in (True, False):
         status = LeadStatus.CONTACTED if follow else LeadStatus.NEW
@@ -299,7 +354,9 @@ def _schedule_campaign_emails(db, campaign):
                 break
             if lead.email.lower() in holds:
                 continue
-            if (not follow and lead.email.lower() in first_addresses) or lead.id in pending or blocked(db, c.owner_id, lead.email):
+            if (not follow and lead.email.lower() in first_addresses) or lead.id in pending or blocked(db, c.owner_id, lead.email) or is_dead(db, c.owner_id, lead.email):
+                continue
+            if firms.busy(lead, follow):
                 continue
             seq = lead.sequence or _assign_sequence_variant(db, lead, sequences)
             if not seq or seq.campaign_id != c.id:
@@ -319,6 +376,7 @@ def _schedule_campaign_emails(db, campaign):
             reserve(counts, a.id, follow, c.id)
             if not follow:
                 first_addresses.add(lead.email.lower())
+                firms.add(lead.email, lead.company, LeadStatus.CONTACTED, now)
             planned.append((lead.id, step.id, a.id, earliest))
     for index, (lid, sid, aid, earliest) in enumerate(planned):
         when = earliest + (end - earliest) * ((index + 0.25) / len(planned))

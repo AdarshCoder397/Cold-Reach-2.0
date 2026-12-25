@@ -3,20 +3,23 @@ import { createPortal } from "react-dom";
 
 import {api,API,getToken} from "./api";
 import Workspace from "./Workspace";
+import { ask, notify, openLaunch, Zones } from "./ui";
 // ─── Auth Context ─────────────────────────────────────────────────────────────
 function useAuth() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (getToken()) {
-      api("GET", "/auth/me")
-        .then(setUser)
-        .catch(() => localStorage.removeItem("token"))
-        .finally(() => setLoading(false));
-    } else {
-      setLoading(false);
-    }
+    const demo = async () => {
+      const { access_token } = await api("GET", "/auth/demo");
+      if (!access_token) return;
+      localStorage.setItem("token", access_token);
+      setUser(await api("GET", "/auth/me"));
+    };
+    (getToken() ? api("GET", "/auth/me").then(setUser) : demo())
+      .catch(() => { localStorage.removeItem("token"); return demo(); })
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, []);
 
   const login = async (email, password) => {
@@ -68,17 +71,17 @@ function StatusBadge({ status }) {
     CONTACTED: ["blue", "Contacted"],
     REPLIED: ["purple", "Replied"],
     BOUNCED: ["red", "Bounced"],
-    UNSUBSCRIBED: ["red", "Unsub'd"],
+    UNSUBSCRIBED: ["red", "Unsubscribed"],
     OPTED_OUT: ["red", "Opted Out"],
     // Qualified
-    INTERESTED: ["green", "✓ Interested"],
-    MEETING_BOOKED: ["green", "📅 Meeting"],
+    INTERESTED: ["green", "Interested"],
+    MEETING_BOOKED: ["green", "Meeting"],
     // Disqualified
-    NOT_INTERESTED: ["red", "✗ Not Interested"],
-    WRONG_PERSON: ["red", "✗ Wrong Person"],
-    DO_NOT_CONTACT: ["red", "🚫 DNC"],
+    NOT_INTERESTED: ["red", "Not Interested"],
+    WRONG_PERSON: ["red", "Wrong Person"],
+    DO_NOT_CONTACT: ["red", "Do not contact"],
     // Temp
-    OUT_OF_OFFICE: ["yellow", "🏖 OOO"],
+    OUT_OF_OFFICE: ["yellow", "Away"],
   };
   const [color, label] = map[status] || ["gray", status];
   return <Badge color={color}>{label}</Badge>;
@@ -171,7 +174,7 @@ function LoginPage({ onLogin }) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-900 flex items-center justify-center relative overflow-hidden px-4">
+    <div className="cr-login min-h-screen flex items-center justify-center relative overflow-hidden px-4">
       {/* Dynamic glow design background */}
       <div className="absolute top-[-20%] left-[-20%] w-[60%] h-[60%] bg-indigo-500/10 rounded-full blur-[120px]" />
       <div className="absolute bottom-[-20%] right-[-20%] w-[60%] h-[60%] bg-sky-500/10 rounded-full blur-[120px]" />
@@ -248,11 +251,12 @@ function CampaignList({ onSelect, onNew }) {
 
   const toggleStatus = async (c) => {
     const newStatus = c.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
+    if (newStatus === "ACTIVE") return openLaunch(c.id);
     try {
       await api("PATCH", `/campaigns/${c.id}`, { status: newStatus });
       load();
     } catch (err) {
-      alert(err.message);
+      notify(err.message);
     }
   };
 
@@ -269,7 +273,7 @@ function CampaignList({ onSelect, onNew }) {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
     } catch (err) {
-      alert("Failed to export campaign: " + err.message);
+      notify("Failed to export campaign: " + err.message);
     }
   };
 
@@ -287,7 +291,7 @@ function CampaignList({ onSelect, onNew }) {
         load();
         onSelect(campaign);
       } catch (err) {
-        alert("Failed to import campaign: " + err.message);
+        notify("Failed to import campaign: " + err.message);
       }
     };
     reader.readAsText(file);
@@ -300,8 +304,8 @@ function CampaignList({ onSelect, onNew }) {
     <div>
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Outreach Campaigns</h2>
-          <p className="text-slate-500 text-xs mt-1">Manage and track your email marketing sequences</p>
+          <h2 className="text-2xl font-bold text-slate-900">Campaigns</h2>
+          <p className="text-slate-500 text-xs mt-1">Each campaign targets one market with one message</p>
         </div>
         <div className="flex gap-2">
           <input
@@ -338,14 +342,14 @@ function CampaignList({ onSelect, onNew }) {
             return (
               <Card key={c.id} className="p-5 hover:shadow-md transition-all cursor-pointer border-t-4 border-t-indigo-600 flex flex-col justify-between" onClick={() => onSelect(c)}>
                 <div>
-                  <div className="flex items-start justify-between mb-4 gap-2">
-                    <div className="flex flex-col gap-1.5 min-w-0">
-                      <span className="font-bold text-slate-900 text-base truncate" title={c.name}>{c.name}</span>
+                  <div className="flex flex-wrap items-start justify-between mb-4 gap-3">
+                    <div className="flex flex-col gap-2 w-full">
+                      <span className="font-bold text-slate-900 text-base" title={c.name}>{c.name}</span>
                       <div className="flex items-center gap-1.5">
                         <StatusBadge status={c.status} />
                         {trackingDisabled && (
                           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-600 border border-amber-100" title="Email tracking is disabled for maximum deliverability">
-                            🔒 Deliverability Max
+                            No tracking
                           </span>
                         )}
                       </div>
@@ -356,7 +360,7 @@ function CampaignList({ onSelect, onNew }) {
                         variant="secondary"
                         onClick={e => { e.stopPropagation(); toggleStatus(c); }}
                       >
-                        {c.status === "ACTIVE" ? "⏸ Pause" : "▶ Activate"}
+                        {c.status === "ACTIVE" ? "Pause" : "Launch check"}
                       </Button>
                       <button
                         onClick={async (e) => {
@@ -373,7 +377,7 @@ function CampaignList({ onSelect, onNew }) {
                       <button
                         onClick={async (e) => {
                           e.stopPropagation();
-                          if (confirm(`Are you sure you want to permanently delete the campaign "${c.name}"? This will delete all sequences, leads, history logs, and scheduled emails. This action is irreversible.`)) {
+                          if (await ask(`Are you sure you want to permanently delete the campaign "${c.name}"? This will delete all sequences, leads, history logs, and scheduled emails. This action is irreversible.`)) {
                             await api("DELETE", `/campaigns/${c.id}`);
                             load();
                           }
@@ -433,7 +437,7 @@ function NewCampaignForm({ onCreated, onCancel }) {
     followup_percentage: 0.375,
     sending_window_start: "09:00",
     sending_window_end: "17:00",
-    timezone: "America/New_York",
+    timezone: "Asia/Dubai",
     active_days: {
       monday: true, tuesday: true, wednesday: true,
       thursday: true, friday: true, saturday: false, sunday: false,
@@ -461,7 +465,7 @@ function NewCampaignForm({ onCreated, onCancel }) {
   };
 
   const steps = [
-    { label: "Basics", icon: "✦" },
+    { label: "Basics", icon: "" },
     { label: "Limits", icon: "⟆" },
     { label: "Schedule", icon: "◷" },
   ];
@@ -506,7 +510,7 @@ function NewCampaignForm({ onCreated, onCancel }) {
 
       {error && (
         <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs p-3.5 rounded-xl mb-4 font-semibold">
-          ✗ {error}
+          {error}
         </div>
       )}
 
@@ -557,7 +561,7 @@ function NewCampaignForm({ onCreated, onCancel }) {
                         const campaign = await api("POST", "/campaigns/import", payload);
                         onCreated(campaign);
                       } catch (err) {
-                        alert("Failed to import campaign: " + err.message);
+                        notify("Failed to import campaign: " + err.message);
                       } finally {
                         setLoading(false);
                       }
@@ -669,8 +673,8 @@ function NewCampaignForm({ onCreated, onCancel }) {
             </div>
 
             <label className="block text-xs mb-4 font-semibold">Time zone
-              <select className="block p-2 border rounded-lg w-full mt-2" value={form.timezone} onChange={e=>setForm({...form, timezone:e.target.value})}>
-                {["America/New_York","America/Chicago","America/Denver","America/Los_Angeles","Asia/Kolkata","Europe/London","UTC"].map(t=><option key={t}>{t}</option>)}
+              <select className="block p-2 border rounded-lg w-full mt-2" value={form.timezone} onChange={e => setForm({ ...form, timezone: e.target.value })}>
+                <Zones current={form.timezone}/>
               </select>
             </label>
             {/* Time window */}
@@ -781,13 +785,16 @@ function VarTextarea({ value, onChange, availableFields, placeholder, rows = 6, 
     }
   };
 
-  const handleToolbarClick = (e, command, arg = null) => {
+  const handleToolbarClick = async (e, command, arg = null) => {
     e.preventDefault();
     if (editorRef.current) {
       editorRef.current.focus();
     }
     if (command === "createLink") {
-      const url = prompt("Enter URL:", "https://");
+      const range = window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0) : null;
+      const url = await ask("Link address", { input: "https://", yes: "Add link" });
+      editorRef.current?.focus();
+      if (range) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range); }
       if (url) {
         document.execCommand("createLink", false, url);
       }
@@ -1037,7 +1044,8 @@ function resolveSpyntax(text) {
     prev = text;
     text = text.replace(regex, (match, inner) => {
       const options = inner.split("|");
-      const chosen = options[Math.floor(Math.random() * options.length)];
+      // Always the first wording here, so the preview holds still. A contact's page shows their exact email.
+      const chosen = options[0];
       return chosen;
     });
   } while (text !== prev);
@@ -1173,7 +1181,7 @@ function SequencePreview({ steps, leads, onClose }) {
             <h3 className="font-bold text-slate-900 text-base">Sequence Preview</h3>
             <p className="text-xs text-slate-400 mt-0.5">Visualize your personalized email steps using dynamic lead data.</p>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 transition-colors text-xl font-medium">✕</button>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 transition-colors text-xl font-medium">×</button>
         </div>
         <div className="flex flex-1 overflow-hidden">
           {/* Lead picker sidebar */}
@@ -1235,10 +1243,11 @@ function SequencePreview({ steps, leads, onClose }) {
                     <div className="flex gap-2 text-xs">
                       <span className="text-gray-400 w-12">Subject:</span>
                       <span className="text-gray-900 font-medium">
-                        {step.subject
-                          ? <HighlightedPreview text={renderTemplate(step.subject, previewLead)} raw={step.subject} />
-                          : <span className="text-gray-400 italic">(no subject)</span>
-                        }
+                        <HighlightedPreview
+                          text={renderTemplate(step.subject || steps[0]?.subject || "Follow-up", previewLead)}
+                          raw={step.subject || steps[0]?.subject || "Follow-up"}
+                        />
+                        {i > 0 && <span className="ml-2 text-gray-500">Re: added when threaded</span>}
                       </span>
                     </div>
                   </div>
@@ -1322,12 +1331,12 @@ function ActivityFeed({ campaignId }) {
   }, [autoRefresh, page, filter, load]);
 
   const EVENT_META = {
-    SENT: { color: "bg-green-100 text-green-800", dot: "bg-green-500", icon: "✉", label: "Sent" },
-    SCHEDULED: { color: "bg-blue-100 text-blue-800", dot: "bg-blue-400", icon: "🕐", label: "Scheduled" },
-    FAILED: { color: "bg-red-100 text-red-800", dot: "bg-red-500", icon: "✗", label: "Failed" },
+    SENT: { color: "bg-green-100 text-green-800", dot: "bg-green-500", icon: "", label: "Sent" },
+    SCHEDULED: { color: "bg-blue-100 text-blue-800", dot: "bg-blue-400", icon: "", label: "Scheduled" },
+    FAILED: { color: "bg-red-100 text-red-800", dot: "bg-red-500", icon: "", label: "Failed" },
     CANCELLED: { color: "bg-gray-100 text-gray-600", dot: "bg-gray-400", icon: "⊘", label: "Cancelled" },
     REPLIED: { color: "bg-purple-100 text-purple-800", dot: "bg-purple-500", icon: "↩", label: "Replied" },
-    BOUNCED: { color: "bg-orange-100 text-orange-800", dot: "bg-orange-500", icon: "⚠", label: "Bounced" },
+    BOUNCED: { color: "bg-orange-100 text-orange-800", dot: "bg-orange-500", icon: "", label: "Bounced" },
   };
 
   const filters = ["ALL", "SCHEDULED", "SENT", "REPLIED", "FAILED", "CANCELLED", "BOUNCED"];
@@ -1433,7 +1442,6 @@ function ActivityFeed({ campaignId }) {
         <div className="text-center py-12 text-gray-400 text-sm">Loading activity...</div>
       ) : events.length === 0 ? (
         <div className="text-center py-12 text-gray-400">
-          <p className="text-3xl mb-2">📭</p>
           <p className="text-sm">No activity yet for this filter.</p>
           <p className="text-xs mt-1 text-gray-300">Emails will appear here once the campaign starts sending.</p>
         </div>
@@ -1496,7 +1504,7 @@ function ActivityFeed({ campaignId }) {
                         {/* Extra details */}
                         {ev.error_message && (
                           <div className="mt-2 text-xs text-red-600 bg-red-50 rounded-lg px-2.5 py-1.5 font-mono">
-                            ✗ {ev.error_message}
+                            {ev.error_message}
                           </div>
                         )}
                         {ev.cancel_reason && (
@@ -1506,7 +1514,7 @@ function ActivityFeed({ campaignId }) {
                         )}
                         {isScheduled && ev.scheduled_for && (
                           <div className="mt-2 text-xs text-blue-700 bg-blue-50 rounded-lg px-2.5 py-1.5">
-                            📅 Scheduled for: <span className="font-semibold">{formatExact(ev.scheduled_for)}</span>
+                            Scheduled for: <span className="font-semibold">{formatExact(ev.scheduled_for)}</span>
                           </div>
                         )}
                       </div>
@@ -1890,22 +1898,22 @@ function LeadStatusDropdown({ lead, campaignId, onUpdated }) {
         { value: "NEW", label: "New", color: "text-gray-600" },
         { value: "CONTACTED", label: "Contacted", color: "text-blue-600" },
         { value: "REPLIED", label: "Replied", color: "text-purple-600" },
-        { value: "INTERESTED", label: "✓ Interested", color: "text-green-600" },
-        { value: "MEETING_BOOKED", label: "📅 Meeting Booked", color: "text-green-700" },
+        { value: "INTERESTED", label: "Interested", color: "text-green-600" },
+        { value: "MEETING_BOOKED", label: "Meeting Booked", color: "text-green-700" },
       ],
     },
     {
       label: "Not a Fit",
       statuses: [
-        { value: "NOT_INTERESTED", label: "✗ Not Interested", color: "text-red-600" },
-        { value: "WRONG_PERSON", label: "✗ Wrong Person", color: "text-red-600" },
-        { value: "OUT_OF_OFFICE", label: "🏖 Out of Office", color: "text-yellow-600" },
+        { value: "NOT_INTERESTED", label: "Not Interested", color: "text-red-600" },
+        { value: "WRONG_PERSON", label: "Wrong Person", color: "text-red-600" },
+        { value: "OUT_OF_OFFICE", label: "Out of Office", color: "text-yellow-600" },
       ],
     },
     {
       label: "Stop Sending",
       statuses: [
-        { value: "DO_NOT_CONTACT", label: "🚫 Do Not Contact", color: "text-red-700" },
+        { value: "DO_NOT_CONTACT", label: "Do Not Contact", color: "text-red-700" },
         { value: "BOUNCED", label: "Bounced", color: "text-red-600" },
         { value: "UNSUBSCRIBED", label: "Unsubscribed", color: "text-gray-500" },
       ],
@@ -1929,7 +1937,7 @@ function LeadStatusDropdown({ lead, campaignId, onUpdated }) {
       setShowNote(false);
       onUpdated();
     } catch (err) {
-      alert(err.message);
+      notify(err.message);
     } finally {
       setLoading(false);
     }
@@ -2027,8 +2035,8 @@ function LeadStatusOverview({ campaignId, leads }) {
     { status: "MEETING_BOOKED", label: "Meeting", color: "bg-green-200 text-green-900", dot: "bg-green-600" },
     { status: "NOT_INTERESTED", label: "Not Int.", color: "bg-red-100 text-red-700", dot: "bg-red-400" },
     { status: "WRONG_PERSON", label: "Wrong Person", color: "bg-red-100 text-red-700", dot: "bg-red-400" },
-    { status: "DO_NOT_CONTACT", label: "DNC", color: "bg-red-200 text-red-900", dot: "bg-red-600" },
-    { status: "OUT_OF_OFFICE", label: "OOO", color: "bg-yellow-100 text-yellow-800", dot: "bg-yellow-500" },
+    { status: "DO_NOT_CONTACT", label: "Do not contact", color: "bg-red-200 text-red-900", dot: "bg-red-600" },
+    { status: "OUT_OF_OFFICE", label: "Away", color: "bg-yellow-100 text-yellow-800", dot: "bg-yellow-500" },
     { status: "BOUNCED", label: "Bounced", color: "bg-orange-100 text-orange-800", dot: "bg-orange-500" },
   ];
 
@@ -2061,7 +2069,7 @@ function CampaignSettingsTab({ campaign, onSaved, onDeleted }) {
     followup_percentage: campaign.followup_percentage ?? 0.375,
     sending_window_start: campaign.sending_window_start || "09:00",
     sending_window_end: campaign.sending_window_end || "17:00",
-    timezone: campaign.timezone || "Asia/Kolkata",
+    timezone: campaign.timezone || "Asia/Dubai",
     track_open_rate: campaign.track_open_rate !== undefined ? campaign.track_open_rate : true,
     track_reply_rate: campaign.track_reply_rate !== undefined ? campaign.track_reply_rate : true,
     active_days: {
@@ -2081,11 +2089,6 @@ function CampaignSettingsTab({ campaign, onSaved, onDeleted }) {
   const [preview, setPreview] = useState(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
 
-  const timezones = [
-    "Asia/Kolkata", "Asia/Dubai", "Asia/Singapore", "Asia/Tokyo",
-    "Europe/London", "Europe/Paris", "Europe/Berlin", "America/New_York",
-    "America/Chicago", "America/Denver", "America/Los_Angeles", "UTC",
-  ];
 
   const days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
   const followupPct = Math.round(form.followup_percentage * 1000) / 10;
@@ -2152,7 +2155,7 @@ function CampaignSettingsTab({ campaign, onSaved, onDeleted }) {
         </div>
       )}
 
-      {error && <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs p-3 rounded-lg font-semibold">✗ {error}</div>}
+      {error && <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs p-3 rounded-lg font-semibold">{error}</div>}
 
       <form onSubmit={requestPreview} className="space-y-6">
         <Card className="p-6 space-y-5">
@@ -2216,9 +2219,7 @@ function CampaignSettingsTab({ campaign, onSaved, onDeleted }) {
               value={form.timezone}
               onChange={e => setForm({ ...form, timezone: e.target.value })}
             >
-              {timezones.map(tz => (
-                <option key={tz} value={tz}>{tz}</option>
-              ))}
+              <Zones current={form.timezone}/>
             </select>
           </div>
 
@@ -2252,7 +2253,7 @@ function CampaignSettingsTab({ campaign, onSaved, onDeleted }) {
                   <p className="text-xs text-slate-400 mt-0.5">Requires HTML and a public HTTPS tracking URL. Off by default.</p>
                 </div>
                 <label className="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  style={{ backgroundColor: form.track_open_rate ? '#4f46e5' : '#cbd5e1' }}>
+                  style={{ backgroundColor: form.track_open_rate ? '#144a3e' : '#cbd5e1' }}>
                   <input type="checkbox" className="sr-only"
                     checked={form.track_open_rate}
                     onChange={e => setForm({ ...form, track_open_rate: e.target.checked })}
@@ -2271,7 +2272,7 @@ function CampaignSettingsTab({ campaign, onSaved, onDeleted }) {
                   <p className="text-xs text-slate-400 mt-0.5">Inbox checks stay on to stop outreach after replies.</p>
                 </div>
                 <label className="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  style={{ backgroundColor: form.track_reply_rate ? '#4f46e5' : '#cbd5e1' }}>
+                  style={{ backgroundColor: form.track_reply_rate ? '#144a3e' : '#cbd5e1' }}>
                   <input type="checkbox" className="sr-only"
                     checked disabled
                     onChange={e => setForm({ ...form, track_reply_rate: e.target.checked })}
@@ -2301,7 +2302,7 @@ function CampaignSettingsTab({ campaign, onSaved, onDeleted }) {
                   document.body.removeChild(link);
                   URL.revokeObjectURL(url);
                 } catch (err) {
-                  alert("Failed to export campaign: " + err.message);
+                  notify("Failed to export campaign: " + err.message);
                 }
               }}
             >
@@ -2362,13 +2363,13 @@ function CampaignSettingsTab({ campaign, onSaved, onDeleted }) {
             size="sm"
             variant="danger"
             onClick={async () => {
-              if (confirm(`Are you sure you want to permanently delete the campaign "${campaign.name}"? This will delete all sequences, leads, history logs, and scheduled emails. This action is irreversible.`)) {
+              if (await ask(`Are you sure you want to permanently delete the campaign "${campaign.name}"? This will delete all sequences, leads, history logs, and scheduled emails. This action is irreversible.`)) {
                 setLoading(true);
                 try {
                   await api("DELETE", `/campaigns/${campaign.id}`);
                   if (onDeleted) onDeleted();
                 } catch (err) {
-                  alert("Failed to delete campaign: " + err.message);
+                  notify("Failed to delete campaign: " + err.message);
                 } finally {
                   setLoading(false);
                 }
@@ -2508,35 +2509,35 @@ function LeadFilterBar({ filters, onFiltersChange, onExport, totalLeads, filtere
           {filters.search && (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-sm">
               Search: "{filters.search}"
-              <button onClick={() => removeFilter("search")} className="text-slate-400 hover:text-slate-600 font-bold ml-1">✕</button>
+              <button onClick={() => removeFilter("search")} className="text-slate-400 hover:text-slate-600 font-bold ml-1">×</button>
             </span>
           )}
 
           {activeStatuses.map(s => (
             <span key={s} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-indigo-50 border border-indigo-100 text-indigo-700 shadow-sm">
               Status: {s.replace(/_/g, ' ')}
-              <button onClick={() => removeFilter("status", s)} className="text-indigo-400 hover:text-indigo-600 font-bold ml-1">✕</button>
+              <button onClick={() => removeFilter("status", s)} className="text-indigo-400 hover:text-indigo-600 font-bold ml-1">×</button>
             </span>
           ))}
 
           {filters.minStep && (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-sm">
               Min Step: {filters.minStep}
-              <button onClick={() => removeFilter("minStep")} className="text-slate-400 hover:text-slate-600 font-bold ml-1">✕</button>
+              <button onClick={() => removeFilter("minStep")} className="text-slate-400 hover:text-slate-600 font-bold ml-1">×</button>
             </span>
           )}
 
           {filters.maxStep && (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-sm">
               Max Step: {filters.maxStep}
-              <button onClick={() => removeFilter("maxStep")} className="text-slate-400 hover:text-slate-600 font-bold ml-1">✕</button>
+              <button onClick={() => removeFilter("maxStep")} className="text-slate-400 hover:text-slate-600 font-bold ml-1">×</button>
             </span>
           )}
 
           {filters.company && (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-sm">
               Company: "{filters.company}"
-              <button onClick={() => removeFilter("company")} className="text-slate-400 hover:text-slate-600 font-bold ml-1">✕</button>
+              <button onClick={() => removeFilter("company")} className="text-slate-400 hover:text-slate-600 font-bold ml-1">×</button>
             </span>
           )}
 
@@ -2559,7 +2560,7 @@ function LeadFilterBar({ filters, onFiltersChange, onExport, totalLeads, filtere
                   <h3 className="font-bold text-slate-900 text-base">Filters</h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">Narrow down leads in this campaign</p>
                 </div>
-                <button onClick={() => setShowAdvanced(false)} className="text-slate-400 hover:text-slate-700 transition-colors text-xl font-medium">✕</button>
+                <button onClick={() => setShowAdvanced(false)} className="text-slate-400 hover:text-slate-700 transition-colors text-xl font-medium">×</button>
               </div>
 
               <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
@@ -2663,17 +2664,18 @@ function CampaignDetail({ campaign, onBack }) {
     if (leadFilters.company) params.set("company", leadFilters.company);
     params.set("tab", tab);
 
-    const newUrl = `${window.location.pathname}?${params.toString()}`;
+    const newUrl = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
     window.history.replaceState(null, "", newUrl);
   }, [leadFilters, tab]);
 
   const toggleStatus = async () => {
     const newStatus = currentCampaign.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
+    if (newStatus === "ACTIVE") return openLaunch(campaign.id);
     try {
       const updated = await api("PATCH", `/campaigns/${campaign.id}`, { status: newStatus });
       setCurrentCampaign(updated);
     } catch (err) {
-      alert(err.message);
+      notify(err.message);
     }
   };
 
@@ -2743,23 +2745,23 @@ function CampaignDetail({ campaign, onBack }) {
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      alert("Failed to export leads: " + err.message);
+      notify("Failed to export leads: " + err.message);
     }
   };
 
   const deleteSelectedLeads = async () => {
-    if (!confirm(`Are you sure you want to delete ${selectedLeads.size} selected leads?`)) return;
+    if (!await ask(`Are you sure you want to delete ${selectedLeads.size} selected leads?`)) return;
     try {
       await api("DELETE", `/campaigns/${campaign.id}/leads`, { lead_ids: Array.from(selectedLeads) });
       setSelectedLeads(new Set());
       loadLeads();
     } catch (err) {
-      alert("Failed to delete leads: " + err.message);
+      notify("Failed to delete leads: " + err.message);
     }
   };
 
   const deleteLead = async (leadId) => {
-    if (!confirm("Delete this lead?")) return;
+    if (!await ask("Delete this lead?")) return;
     await api("DELETE", `/campaigns/${campaign.id}/leads/${leadId}`);
     loadLeads();
   };
@@ -2797,7 +2799,7 @@ function CampaignDetail({ campaign, onBack }) {
             className="text-xs font-semibold border-slate-200 shadow-sm"
             onClick={toggleStatus}
           >
-            {currentCampaign.status === "ACTIVE" ? "⏸ Pause Outreach" : "▶ Activate Outreach"}
+            {currentCampaign.status === "ACTIVE" ? "Pause outreach" : "Launch check"}
           </Button>
           <Button
             size="sm"
@@ -2805,7 +2807,7 @@ function CampaignDetail({ campaign, onBack }) {
             className="text-xs font-semibold border-slate-200 shadow-sm"
             onClick={() => setTab("settings")}
           >
-            ⚙ Settings
+            Settings
           </Button>
         </div>
       </div>
@@ -2868,7 +2870,7 @@ function CampaignDetail({ campaign, onBack }) {
               : "text-slate-500 hover:text-slate-900 hover:bg-slate-50/80"
               }`}
           >
-            {t === "inboxes" ? "Inbox" : t}
+            {{ leads: "Leads", sequence: "Emails", activity: "Activity", inboxes: "Inboxes", stats: "Stats", settings: "Settings" }[t]}
           </button>
         ))}
       </div>
@@ -2963,7 +2965,7 @@ function CampaignDetail({ campaign, onBack }) {
                   ))}
                   <th className="text-left px-3 py-2.5 text-xs font-semibold text-gray-500 uppercase tracking-wide">Status</th>
                   <th className="text-left px-3 py-2.5 text-xs font-semibold text-gray-500 uppercase tracking-wide w-16">Step</th>
-                  <th className="text-left px-3 py-2.5 text-xs font-semibold text-gray-500 uppercase tracking-wide w-10">🗑</th>
+                  <th className="text-left px-3 py-2.5 text-xs font-semibold text-gray-500 uppercase tracking-wide w-10"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -3009,7 +3011,7 @@ function CampaignDetail({ campaign, onBack }) {
                     <td className="px-3 py-2 text-gray-500 text-xs">{l.current_step || 0}</td>
                     <td className="px-3 py-2">
                       <button onClick={() => deleteLead(l.id)} className="text-red-400 hover:text-red-600 text-xs" title="Delete lead">
-                        ✕
+                        ×
                       </button>
                     </td>
                   </tr>
@@ -3117,7 +3119,7 @@ function ImportLeads({ campaignId, onDone }) {
       </div>
       {importError && (
         <div className="mt-3 text-sm bg-red-50 text-red-700 p-3 rounded-lg">
-          ✗ {importError}
+          {importError}
         </div>
       )}
       {result && (
@@ -3264,6 +3266,8 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
       onSaved();
+    } catch (err) {
+      notify("Not saved: " + err.message);
     } finally {
       setLoading(false);
     }
@@ -3276,9 +3280,10 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
       step_number: s.step_number,
       delay_days_min: s.delay_days_min,
       delay_days_max: s.delay_days_max,
-      subject: "",
-      body: "",
-      is_plain_text: true,
+      // Start from the main message, so a new variant never goes out blank.
+      subject: s.subject || "",
+      body: s.body,
+      is_plain_text: s.is_plain_text,
     })) : [];
 
     await api("POST", `/campaigns/${campaignId}/sequences`, {
@@ -3295,7 +3300,9 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
     onSaved();
   };
 
-  const handleVariantChange = (seq) => {
+  const handleVariantChange = async (seq) => {
+    const kept = (list) => JSON.stringify(list.map(s => [s.subject || "", s.body, s.delay_days_min, s.delay_days_max]));
+    if (activeSeq && kept(steps) !== kept(activeSeq.steps) && !(await ask("Leave this variant? Your unsaved changes will be lost.", { yes: "Leave" }))) return;
     setActiveSeq(seq);
     setSeqName(seq.name);
     setSteps(seq.steps.map(s => ({ ...s })));
@@ -3316,7 +3323,7 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
         loadAttachments();
       }
     } catch (e) {
-      alert("Upload failed");
+      notify("Upload failed");
     } finally {
       setUploadingAtt({ ...uploadingAtt, [stepId]: false });
     }
@@ -3344,14 +3351,14 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
             >
               {allSequences.map((seq) => (
                 <option key={seq.id} value={seq.id}>
-                  {seq.name} {seq.is_main_variant ? "⭐ (Main)" : `(${seq.variant_weight || 100}%)`}
+                  {seq.name} {seq.is_main_variant ? "(Main)" : `(${seq.variant_weight || 100}%)`}
                 </option>
               ))}
             </select>
             <Button size="sm" variant="secondary" onClick={() => setShowCreateVariant(true)}>+ Add Variant</Button>
           </div>
           <div className="flex gap-2">
-            <Button size="sm" variant="secondary" onClick={() => setShowPreview(true)}>👁 Preview Emails</Button>
+            <Button size="sm" variant="secondary" onClick={() => setShowPreview(true)}>Preview Emails</Button>
             <Button size="sm" variant="secondary" onClick={addStep}>+ Add Follow-up Step</Button>
             <Button size="sm" onClick={save} disabled={loading}>{saved ? "✓ Saved" : loading ? "Saving..." : "Save Sequence"}</Button>
           </div>
@@ -3398,7 +3405,7 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
                   className="text-xs border-indigo-100 text-indigo-700 hover:bg-indigo-50"
                   onClick={() => setMainVariant(activeSeq.id)}
                 >
-                  ⭐ Make Main
+                  Make Main
                 </Button>
 
                 <Button
@@ -3406,7 +3413,7 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
                   variant="danger"
                   className="text-xs"
                   onClick={async () => {
-                    if (confirm(`Are you sure you want to delete this variant sequence: "${activeSeq.name}"? Leads will be reassigned to the main sequence.`)) {
+                    if (await ask(`Are you sure you want to delete this variant sequence: "${activeSeq.name}"? Leads will be reassigned to the main sequence.`)) {
                       await api("DELETE", `/campaigns/${campaignId}/sequences/${activeSeq.id}`);
                       onSaved();
                     }
@@ -3424,22 +3431,20 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
         <div className="mb-6 p-4 bg-slate-50 rounded-xl border border-slate-200/80 flex flex-col gap-4">
           <div>
             <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">A/B Traffic Splitter & Performance Comparison</h4>
-            <p className="text-[11px] text-slate-400 mt-0.5">Control how new leads are distributed across sequence copy variants. Total must equal 100%.</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">Choose how new leads are split between variants. The total must be 100%. See Results for a fair comparison.</p>
           </div>
 
           <div className="space-y-3.5">
             {allSequences.map(seq => {
               const ana = variantAnalytics.find(v => v.variant_id === seq.id);
               const mainAna = variantAnalytics.find(v => v.is_main);
-              const isWinner = mainAna && !seq.is_main_variant && ana && ana.reply_rate >= 2 * mainAna.reply_rate && ana.emails_sent >= 5;
-
+              
               return (
                 <div key={seq.id} className="flex items-center justify-between gap-4 bg-white p-3 rounded-lg border border-slate-100 shadow-sm">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1.5">
                       <span className="font-bold text-slate-800 text-xs truncate">{seq.name}</span>
                       {seq.is_main_variant && <Badge color="indigo">Control (Main)</Badge>}
-                      {isWinner && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-100 animate-bounce">🏆 Winner</span>}
                     </div>
                     {ana && (
                       <div className="flex items-center gap-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
@@ -3491,7 +3496,7 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
                 onSaved();
                 loadAnalytics();
               } catch (err) {
-                alert("Failed to save weights: " + err.message);
+                notify("Failed to save weights: " + err.message);
               } finally {
                 setLoading(false);
               }
@@ -3579,7 +3584,7 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
                     Plain text
                   </label>
                   {steps.length > 1 && (
-                    <Button size="sm" variant="ghost" onClick={() => removeStep(i)}>✕</Button>
+                    <Button size="sm" variant="ghost" onClick={() => removeStep(i)}>×</Button>
                   )}
                 </div>
               </div>
@@ -3591,7 +3596,7 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
                       value={step.subject}
                       onChange={v => updateStep(i, "subject", v)}
                       availableFields={availableFields}
-                      placeholder={`Subject line — type {{ for variables`}
+                      placeholder={i > 0 ? "Leave blank to reuse the first subject" : "Subject line — type {{ for variables"}
                     />
                   </div>
                 </div>
@@ -3616,13 +3621,13 @@ function SequenceVariantsManager({ campaignId, sequences, leads, availableFields
                       <div key={att.id} className="flex items-center gap-2 px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 shadow-sm">
                         <svg className="w-3.5 h-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
                         <span className="truncate max-w-[150px]">{att.filename}</span>
-                        <button type="button" onClick={() => deleteAttachment(att.id)} className="text-slate-400 hover:text-rose-600 transition-colors text-xs font-bold px-1">✕</button>
+                        <button type="button" onClick={() => deleteAttachment(att.id)} className="text-slate-400 hover:text-rose-600 transition-colors text-xs font-bold px-1">×</button>
                       </div>
                     ))}
                   </div>
                   {!step.id ? (
                     <div className="text-xs text-amber-600 bg-amber-50 rounded-lg px-3 py-2 border border-amber-100 font-semibold inline-flex items-center gap-1.5 mt-1.5">
-                      <span>⚠️ Please click "Save Sequence" first to enable attachments for this step.</span>
+                      <span>Please click "Save Sequence" first to enable attachments for this step.</span>
                     </div>
                   ) : (
                     <label className="inline-flex items-center gap-2 px-3 py-1.5 border border-slate-200 rounded-lg bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer shadow-sm active:scale-[0.98] transition-all">
@@ -3761,13 +3766,13 @@ function CampaignInboxManager({ campaignId }) {
           otherCampaignId: parts[2],
         });
       } else {
-        alert(err.message);
+        notify(err.message);
       }
     }
   };
 
   const handleUnassign = async (accountId) => {
-    if (!confirm("Remove this account from the campaign? Scheduled emails using it won't be affected until the next scheduling run.")) return;
+    if (!await ask("Remove this account from the campaign? Scheduled emails using it won't be affected until the next scheduling run.")) return;
     await api("DELETE", `/campaigns/${campaignId}/email-accounts/${accountId}`);
     load();
   };
@@ -3791,7 +3796,6 @@ function CampaignInboxManager({ campaignId }) {
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
             <div className="text-center mb-4">
-              <div className="text-3xl mb-2">⚠️</div>
               <h3 className="font-semibold text-gray-900 text-lg">Account Already In Use</h3>
             </div>
             <p className="text-sm text-gray-600 text-center mb-6">
@@ -3840,7 +3844,6 @@ function CampaignInboxManager({ campaignId }) {
 
         {assigned.length === 0 ? (
           <div className="border-2 border-dashed border-gray-200 rounded-xl p-8 text-center">
-            <p className="text-2xl mb-2">📭</p>
             <p className="text-sm font-medium text-gray-500">No accounts assigned yet</p>
             <p className="text-xs text-gray-400 mt-1">Add accounts from the list below to start sending</p>
           </div>
@@ -3887,7 +3890,7 @@ function CampaignInboxManager({ campaignId }) {
                           <span>{acct.bounce_rate}% bounce rate</span>
                           {acct.bounce_rate >= 5 && (
                             <span className="text-orange-600 font-medium">
-                              ⚠ High bounce rate
+                              High bounce rate
                             </span>
                           )}
                         </div>
@@ -3977,7 +3980,7 @@ function CampaignInboxManager({ campaignId }) {
                         </span>
                         {isLocked && (
                           <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                            🔒 In use: {acct.assigned_campaign?.name}
+                            In use: {acct.assigned_campaign?.name}
                           </span>
                         )}
                       </div>
@@ -4130,7 +4133,7 @@ function ImportEmailAccounts({ onDone, onImported }) {
           onClick={downloadTemplate}
           className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer outline-none focus:outline-none"
         >
-          📥 Download CSV Template
+          Download CSV Template
         </button>
       </div>
       <p className="text-xs text-slate-500 mb-4 leading-relaxed">
@@ -4156,7 +4159,7 @@ function ImportEmailAccounts({ onDone, onImported }) {
 
       {importError && (
         <div className="mt-4 text-xs font-semibold bg-rose-50 border border-rose-100 text-rose-700 p-4 rounded-xl">
-          ✗ {importError}
+          {importError}
         </div>
       )}
 
@@ -4253,9 +4256,9 @@ function EmailAccounts() {
       setSelectedIds([]);
       setShowBulkModal(false);
       load();
-      alert("Email accounts updated successfully!");
+      notify("Email accounts updated successfully!");
     } catch (err) {
-      alert("Bulk update failed: " + err.message);
+      notify("Bulk update failed: " + err.message);
     } finally {
       setLoading(false);
     }
@@ -4294,7 +4297,7 @@ function EmailAccounts() {
         }
       }, 1000);
     } catch (err) {
-      alert(`OAuth initialization failed: ${err.message}`);
+      notify(`OAuth initialization failed: ${err.message}`);
     }
   };
 
@@ -4342,9 +4345,9 @@ function EmailAccounts() {
     setTestingConnection(true);
     try {
       await api("POST", "/email-accounts/test-connection", form);
-      alert("SMTP and IMAP verified. No email sent.");
+      notify("SMTP and IMAP verified. No email sent.");
     } catch (err) {
-      alert(`Connection failed: ${err.message}`);
+      notify(`Connection failed: ${err.message}`);
     } finally {
       setTestingConnection(false);
     }
@@ -4376,7 +4379,7 @@ function EmailAccounts() {
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-xl font-semibold">Email Accounts</h2>
         <div className="flex gap-2.5">
-          <Button variant="secondary" onClick={() => setShowImport(true)}>📥 Bulk Import</Button>
+          <Button variant="secondary" onClick={() => setShowImport(true)}>Bulk Import</Button>
           <Button onClick={() => setShowPicker(true)}>+ Add Account</Button>
         </div>
       </div>
@@ -4393,7 +4396,7 @@ function EmailAccounts() {
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 border border-slate-100">
             <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
               <h3 className="font-bold text-slate-900 text-base">Connect Email Account</h3>
-              <button onClick={() => setShowPicker(false)} className="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
+              <button onClick={() => setShowPicker(false)} className="text-slate-400 hover:text-slate-700 text-lg font-bold">×</button>
             </div>
 
             <p className="text-xs text-slate-400 mb-5">Select a connection provider. OAuth allows secure access without entering passwords.</p>
@@ -4404,7 +4407,7 @@ function EmailAccounts() {
                 className="w-full text-left p-4 rounded-xl border border-slate-200 hover:border-indigo-500 hover:bg-indigo-50/10 transition-all flex items-center gap-4 cursor-pointer outline-none focus:outline-none"
               >
                 <div className="w-10 h-10 rounded-lg bg-slate-100 flex items-center justify-center text-lg shadow-sm">
-                  🌐
+                  
                 </div>
                 <div>
                   <h4 className="font-bold text-slate-800 text-sm">Google / Gmail Account</h4>
@@ -4417,7 +4420,7 @@ function EmailAccounts() {
                 className="w-full text-left p-4 rounded-xl border border-slate-200 hover:border-indigo-500 hover:bg-indigo-50/10 transition-all flex items-center gap-4 cursor-pointer outline-none focus:outline-none"
               >
                 <div className="w-10 h-10 rounded-lg bg-slate-100 flex items-center justify-center text-lg shadow-sm">
-                  ✉️
+                  
                 </div>
                 <div>
                   <h4 className="font-bold text-slate-800 text-sm">Microsoft / Outlook Account</h4>
@@ -4430,7 +4433,7 @@ function EmailAccounts() {
                 className="w-full text-left p-4 rounded-xl border border-slate-200 hover:border-indigo-500 hover:bg-indigo-50/10 transition-all flex items-center gap-4 cursor-pointer outline-none focus:outline-none"
               >
                 <div className="w-10 h-10 rounded-lg bg-slate-100 flex items-center justify-center text-lg shadow-sm">
-                  ⚙️
+                  
                 </div>
                 <div>
                   <h4 className="font-bold text-slate-800 text-sm">Custom SMTP / IMAP Credentials</h4>
@@ -4451,9 +4454,9 @@ function EmailAccounts() {
         <Card className="p-6 mb-6">
           <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
             <h3 className="font-bold text-slate-900 text-sm">Add Manual SMTP/IMAP Account</h3>
-            <button onClick={() => setShowForm(false)} className="text-slate-400 hover:text-slate-700 text-xs font-bold">✕ Close</button>
+            <button onClick={() => setShowForm(false)} className="text-slate-400 hover:text-slate-700 text-xs font-bold">× Close</button>
           </div>
-          {error && <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs p-3.5 rounded-xl mb-4 font-semibold">✗ {error}</div>}
+          {error && <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs p-3.5 rounded-xl mb-4 font-semibold">{error}</div>}
 
           <form onSubmit={submit} className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
@@ -4486,7 +4489,7 @@ function EmailAccounts() {
                   className="text-[11px] text-indigo-600 hover:text-indigo-800 font-bold mt-1.5 flex items-center gap-1.5 cursor-pointer outline-none focus:outline-none"
                 >
                   {testingConnection && <span className="w-2.5 h-2.5 border border-indigo-600/30 border-t-indigo-600 rounded-full animate-spin" />}
-                  {testingConnection ? "Verifying settings..." : "⚡ Test connection credentials"}
+                  {testingConnection ? "Verifying settings..." : "Test connection credentials"}
                 </button>
               </div>
             </div>
@@ -4543,7 +4546,7 @@ function EmailAccounts() {
                 setShowBulkModal(true);
               }}
             >
-              ⚙️ Bulk Update Settings
+              Bulk Update Settings
             </Button>
             <Button
               size="sm"
@@ -4604,7 +4607,7 @@ function EmailAccounts() {
                     </div>
                     <span className="text-slate-400 text-xs font-semibold font-mono block mt-1">{a.email}</span>
                     <p className="text-xs text-slate-500 mt-1">{a.inbox}</p>
-                    <button className="text-xs text-indigo-700 mt-1 font-semibold" onClick={async()=>{try{const result=await api("POST", "/email-accounts/"+a.id+"/test"); alert(result.message);load()}catch(e){alert(e.message)}}}>Verify SMTP and IMAP</button>
+                    <button className="text-xs text-indigo-700 mt-1 font-semibold" onClick={async()=>{try{const result=await api("POST", "/email-accounts/"+a.id+"/test"); notify(result.message);load()}catch(e){notify(e.message)}}}>Verify SMTP and IMAP</button>
                   </div>
                   <div className="flex items-center gap-3">
                     <label className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold cursor-pointer">
@@ -4616,7 +4619,7 @@ function EmailAccounts() {
                             await api("PATCH", `/email-accounts/${a.id}`, { is_warming_up: e.target.checked });
                             load();
                           } catch (err) {
-                            alert("Failed to toggle warm-up mode: " + err.message);
+                            notify("Failed to toggle warm-up mode: " + err.message);
                           }
                         }}
                         className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/20 w-3.5 h-3.5 cursor-pointer"
@@ -4632,7 +4635,7 @@ function EmailAccounts() {
                       variant="secondary"
                       className="text-xs border-rose-100 text-rose-600 hover:bg-rose-50"
                       onClick={async () => {
-                        if (confirm(`Are you sure you want to disconnect and delete the account: ${a.email}?`)) {
+                        if (await ask(`Are you sure you want to disconnect and delete the account: ${a.email}?`)) {
                           await api("DELETE", `/email-accounts/${a.id}`);
                           load();
                         }
@@ -4663,7 +4666,7 @@ function EmailAccounts() {
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 border border-slate-100">
             <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
               <h3 className="font-bold text-slate-900 text-base">Bulk Update Settings</h3>
-              <button onClick={() => setShowBulkModal(false)} className="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
+              <button onClick={() => setShowBulkModal(false)} className="text-slate-400 hover:text-slate-700 text-lg font-bold">×</button>
             </div>
 
             <p className="text-xs text-slate-400 mb-5">
@@ -4783,849 +4786,10 @@ function EmailAccounts() {
   );
 }
 
-// ─── Master Inbox ─────────────────────────────────────────────────────────────
-function Inbox() {
-  const [conversations, setConversations] = useState([]);
-  const [campaigns, setCampaigns] = useState([]);
-  const [selected, setSelected] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all"); // all | unread | replied | interested | starred | opted_out
-  const [selectedCampaignId, setSelectedCampaignId] = useState(null);
-  const [sortBy, setSortBy] = useState("newest"); // newest | oldest
-
-  const [replyBody, setReplyBody] = useState("");
-  const [sending, setSending] = useState(false);
-
-  // Starring system (local persistence)
-  const [starredIds, setStarredIds] = useState(() => {
-    try {
-      const saved = localStorage.getItem("cr_starred_conversations");
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem("cr_starred_conversations", JSON.stringify(starredIds));
-  }, [starredIds]);
-
-  const toggleStar = (convId, e) => {
-    e.stopPropagation();
-    setStarredIds(prev =>
-      prev.includes(convId) ? prev.filter(id => id !== convId) : [...prev, convId]
-    );
-  };
-
-  // Draft recovery (local persistence)
-  const getDraft = (convId) => {
-    try {
-      return localStorage.getItem(`cr_draft_${convId}`) || "";
-    } catch {
-      return "";
-    }
-  };
-
-  const saveDraft = (convId, text) => {
-    try {
-      if (text) {
-        localStorage.setItem(`cr_draft_${convId}`, text);
-      } else {
-        localStorage.removeItem(`cr_draft_${convId}`);
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleReplyBodyChange = (text) => {
-    setReplyBody(text);
-    if (selected) {
-      saveDraft(selected.id, text);
-    }
-  };
-
-  // Collapsible lead details (local persistence with responsive default)
-  const [showDetails, setShowDetails] = useState(() => {
-    try {
-      const val = localStorage.getItem("cr_inbox_show_details");
-      if (val !== null) return val !== "false";
-      // Responsive default: collapse on medium/tablet viewports, open on wide screens
-      return window.innerWidth >= 1280;
-    } catch {
-      return true;
-    }
-  });
-
-  const toggleDetails = () => {
-    setShowDetails(prev => {
-      localStorage.setItem("cr_inbox_show_details", !prev);
-      return !prev;
-    });
-  };
-
-  // Lead custom note & status updates
-  const [noteText, setNoteText] = useState("");
-  const [savingNote, setSavingNote] = useState(false);
-
-  useEffect(() => {
-    setLoading(true);
-    Promise.all([
-      api("GET", "/inbox"),
-      api("GET", "/campaigns")
-    ]).then(([inboxData, campaignData]) => {
-      setConversations(inboxData);
-      setCampaigns(campaignData);
-    }).catch(err => {
-      console.error(err);
-    }).finally(() => setLoading(false));
-  }, []);
-
-  const openConversation = async (conv) => {
-    if (selected) {
-      saveDraft(selected.id, replyBody);
-    }
-    const draft = getDraft(conv.id);
-    setReplyBody(draft);
-    setNoteText("");
-
-    try {
-      const full = await api("GET", `/inbox/${conv.id}`);
-      setSelected(full);
-      setNoteText(full.lead?.status_note || "");
-      setConversations(cs => cs.map(c => c.id === conv.id ? { ...c, has_unread: false } : c));
-    } catch (e) {
-      alert("Failed to load conversation: " + e.message);
-    }
-  };
-
-  const handleSendReply = async () => {
-    if (!replyBody.trim()) return;
-    setSending(true);
-    try {
-      await api("POST", `/inbox/${selected.id}/reply`, { body: replyBody });
-      setReplyBody("");
-      saveDraft(selected.id, ""); // clear draft
-      const full = await api("GET", `/inbox/${selected.id}`);
-      setSelected(full);
-      const feed = await api("GET", "/inbox");
-      setConversations(feed);
-    } catch (e) {
-      alert("Failed to send reply: " + e.message);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handleUpdateStatus = async (newStatus) => {
-    if (!selected) return;
-    try {
-      const res = await api("PATCH", `/campaigns/${selected.campaign_id}/leads/${selected.lead.id}/status`, {
-        status: newStatus,
-        note: noteText || `Status updated via Inbox to ${newStatus}`
-      });
-
-      setSelected(curr => ({
-        ...curr,
-        lead: {
-          ...curr.lead,
-          status: res.status,
-          status_note: res.status_note
-        }
-      }));
-
-      setConversations(cs => cs.map(c =>
-        c.lead?.id === selected.lead.id
-          ? { ...c, lead: { ...c.lead, status: res.status } }
-          : c
-      ));
-    } catch (e) {
-      alert("Failed to update status: " + e.message);
-    }
-  };
-
-  const handleSaveNote = async () => {
-    if (!selected) return;
-    setSavingNote(true);
-    try {
-      const res = await api("PATCH", `/campaigns/${selected.campaign_id}/leads/${selected.lead.id}/status`, {
-        status: selected.lead.status,
-        note: noteText
-      });
-      setSelected(curr => ({
-        ...curr,
-        lead: {
-          ...curr.lead,
-          status_note: res.status_note
-        }
-      }));
-      alert("Note saved successfully!");
-    } catch (e) {
-      alert("Failed to save note: " + e.message);
-    } finally {
-      setSavingNote(false);
-    }
-  };
-
-  const insertVariable = (variable) => {
-    const textarea = document.getElementById("inbox-composer-textarea");
-    if (!textarea) return;
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const text = textarea.value;
-    const before = text.substring(0, start);
-    const after = text.substring(end, text.length);
-    const newText = before + `{${variable}}` + after;
-    handleReplyBodyChange(newText);
-    setTimeout(() => {
-      textarea.focus();
-      textarea.selectionStart = textarea.selectionEnd = start + variable.length + 2;
-    }, 0);
-  };
-
-  const getInitials = (lead) => {
-    if (!lead) return "?";
-    return `${(lead.first_name || "")[0] || ""}${(lead.last_name || "")[0] || ""}`.toUpperCase() || lead.email[0].toUpperCase();
-  };
-
-  const getAvatarColor = (id) => {
-    const colors = [
-      "linear-gradient(135deg, #6366f1, #4f46e5)", // Indigo
-      "linear-gradient(135deg, #ec4899, #db2777)", // Pink
-      "linear-gradient(135deg, #0ea5e9, #0284c7)", // Sky
-      "linear-gradient(135deg, #10b981, #059669)", // Emerald
-      "linear-gradient(135deg, #f59e0b, #d97706)", // Amber
-      "linear-gradient(135deg, #8b5cf6, #7c3aed)", // Violet
-      "linear-gradient(135deg, #f43f5e, #e11d48)", // Rose
-      "linear-gradient(135deg, #06b6d4, #0891b2)", // Cyan
-    ];
-    return colors[id % colors.length];
-  };
-
-  const formatTime = (ts) => {
-    if (!ts) return "";
-    const d = new Date(ts);
-    const now = new Date();
-    const diff = now - d;
-    if (diff < 60000) return "just now";
-    if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
-    if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
-    if (diff < 604800000) return d.toLocaleDateString([], { weekday: "short" });
-    return d.toLocaleDateString([], { month: "short", day: "numeric" });
-  };
-
-  // Helper for message snippet preview
-  const getSnippet = (c) => {
-    const lastMsg = c.messages && c.messages.length > 0
-      ? c.messages[c.messages.length - 1]
-      : null;
-    if (!lastMsg) return c.lead?.company || c.lead?.email || "";
-    const prefix = lastMsg.direction === "OUTBOUND" ? "You: " : "";
-    return `${prefix}${lastMsg.body}`;
-  };
-
-  // Folder and Campaign Filtering logic
-  const filtered = conversations.filter(c => {
-    const name = `${c.lead?.first_name || ""} ${c.lead?.last_name || ""} ${c.lead?.email || ""} ${c.lead?.company || ""}`.toLowerCase();
-    const matchSearch = name.includes(search.toLowerCase());
-
-    const matchCampaign = selectedCampaignId === null || c.campaign_id === selectedCampaignId;
-
-    let matchFilter = true;
-    if (filter === "unread") {
-      matchFilter = c.has_unread;
-    } else if (filter === "replied") {
-      matchFilter = ["REPLIED", "INTERESTED", "MEETING_BOOKED", "OUT_OF_OFFICE"].includes(c.lead?.status);
-    } else if (filter === "interested") {
-      matchFilter = ["INTERESTED", "MEETING_BOOKED"].includes(c.lead?.status);
-    } else if (filter === "starred") {
-      matchFilter = starredIds.includes(c.id);
-    } else if (filter === "opted_out") {
-      matchFilter = ["UNSUBSCRIBED", "DO_NOT_CONTACT", "NOT_INTERESTED", "WRONG_PERSON", "BOUNCED"].includes(c.lead?.status);
-    }
-
-    return matchSearch && matchCampaign && matchFilter;
-  });
-
-  const sortedConversations = [...filtered].sort((a, b) => {
-    const timeA = new Date(a.last_message_at || 0).getTime();
-    const timeB = new Date(b.last_message_at || 0).getTime();
-    return sortBy === "newest" ? timeB - timeA : timeA - timeB;
-  });
-
-  // Folder Counts
-  const allCount = conversations.length;
-  const unreadCount = conversations.filter(c => c.has_unread).length;
-  const repliedCount = conversations.filter(c => ["REPLIED", "INTERESTED", "MEETING_BOOKED", "OUT_OF_OFFICE"].includes(c.lead?.status)).length;
-  const interestedCount = conversations.filter(c => ["INTERESTED", "MEETING_BOOKED"].includes(c.lead?.status)).length;
-  const starredCount = conversations.filter(c => starredIds.includes(c.id)).length;
-  const optedOutCount = conversations.filter(c => ["UNSUBSCRIBED", "DO_NOT_CONTACT", "NOT_INTERESTED", "WRONG_PERSON", "BOUNCED"].includes(c.lead?.status)).length;
-
-  const campaignName = selected
-    ? campaigns.find(camp => camp.id === selected.campaign_id)?.name || "Unknown Campaign"
-    : "";
-
-  const messagesByDate = selected && selected.messages
-    ? (() => {
-        const groups = {};
-        selected.messages.forEach(msg => {
-          const dateStr = new Date(msg.timestamp).toLocaleDateString([], {
-            weekday: "long",
-            month: "short",
-            day: "numeric",
-            year: "numeric"
-          });
-          if (!groups[dateStr]) {
-            groups[dateStr] = [];
-          }
-          groups[dateStr].push(msg);
-        });
-        return groups;
-      })()
-    : {};
-
-  if (loading) return (
-    <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-      <div className="w-9 h-9 border-3 border-slate-200 border-t-indigo-600 rounded-full animate-spin" />
-      <p className="text-slate-400 text-xs font-semibold">Loading inbox…</p>
-    </div>
-  );
-
-  return (
-    <div className="flex h-[calc(100vh-140px)] bg-white rounded-2xl overflow-hidden border border-slate-200/80 shadow-2xl shadow-slate-200/50 font-sans animate-fade-in">
-      {/* Pane 1: Unified Thread List & Filters */}
-      <div className="w-80 lg:w-96 flex-shrink-0 flex flex-col border-r border-slate-200 bg-slate-50/40">
-        
-        {/* Header: Title & Campaign Filter Selector */}
-        <div className="p-4 border-b border-slate-200 bg-white flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-extrabold text-slate-800 tracking-wider">
-              📥 INBOX
-            </span>
-            {unreadCount > 0 && (
-              <span className="bg-indigo-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full shadow-sm animate-pulse">
-                {unreadCount}
-              </span>
-            )}
-          </div>
-          <select
-            value={selectedCampaignId || ""}
-            onChange={e => setSelectedCampaignId(e.target.value ? Number(e.target.value) : null)}
-            className="bg-slate-50 border border-slate-200 rounded-lg text-[10px] font-bold text-slate-700 py-1.5 px-2 focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer max-w-[150px] truncate outline-none"
-          >
-            <option value="">💼 All Campaigns</option>
-            {campaigns.map(camp => (
-              <option key={camp.id} value={camp.id}>
-                📁 {camp.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Folder Pills Bar */}
-        <div
-          className="flex gap-1.5 overflow-x-auto py-2.5 px-4 border-b border-slate-200/60 bg-slate-50/30 select-none"
-          style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
-        >
-          {[
-            { id: "all", label: "All", count: allCount, icon: "📩" },
-            { id: "unread", label: "Unread", count: unreadCount, icon: "📥" },
-            { id: "replied", label: "Replied", count: repliedCount, icon: "💬" },
-            { id: "interested", label: "Interested", count: interestedCount, icon: "⭐" },
-            { id: "starred", label: "Starred", count: starredCount, icon: "📍" },
-            { id: "opted_out", label: "Opt Out", count: optedOutCount, icon: "🛑" }
-          ].map(fld => (
-            <button
-              key={fld.id}
-              type="button"
-              onClick={() => setFilter(fld.id)}
-              className={`px-3 py-1 rounded-full text-[11px] font-bold tracking-wide transition-all flex items-center gap-1.5 flex-shrink-0 cursor-pointer ${
-                filter === fld.id
-                  ? "bg-slate-900 text-white shadow-sm"
-                  : "bg-white border border-slate-200 text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <span>{fld.icon}</span>
-              <span>{fld.label}</span>
-              {fld.count > 0 && (
-                <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-full ${
-                  filter === fld.id ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-500"
-                }`}>
-                  {fld.count}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-
-        {/* Search & Sort Panel */}
-        <div className="p-3 border-b border-slate-200 bg-white">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <span className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none">
-                <svg className="h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                  <circle cx="11" cy="11" r="8" /><path d="m21 21-4.35-4.35" />
-                </svg>
-              </span>
-              <input
-                type="text"
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 transition-all font-medium outline-none"
-                placeholder="Search conversations…"
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setSortBy(sortBy === "newest" ? "oldest" : "newest")}
-              className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-bold text-slate-600 transition-colors flex items-center gap-1 cursor-pointer flex-shrink-0 outline-none"
-              title={sortBy === "newest" ? "Sorting newest first" : "Sorting oldest first"}
-            >
-              <span>{sortBy === "newest" ? "⚡ Newest" : "⏰ Oldest"}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Scrollable list */}
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 bg-white">
-          {sortedConversations.length === 0 && (
-            <div className="p-10 text-center">
-              <div className="text-2xl mb-2">📭</div>
-              <p className="text-slate-400 text-xs font-semibold">No conversations found</p>
-            </div>
-          )}
-          {sortedConversations.map(c => {
-            const isSelected = selected?.id === c.id;
-            const isStarred = starredIds.includes(c.id);
-            return (
-              <div
-                key={c.id}
-                onClick={() => openConversation(c)}
-                className={`p-3.5 flex gap-3 items-start cursor-pointer transition-all border-l-3 relative group ${
-                  isSelected
-                    ? "bg-indigo-50/30 border-l-indigo-600 shadow-sm z-10"
-                    : "border-l-transparent hover:bg-slate-50/50"
-                }`}
-              >
-                {/* Avatar with unread indicator */}
-                <div className="relative flex-shrink-0">
-                  <div
-                    style={{ background: getAvatarColor(c.id) }}
-                    className="w-9 h-9 rounded-xl flex items-center justify-center text-white font-extrabold text-xs shadow-sm"
-                  >
-                    {getInitials(c.lead)}
-                  </div>
-                  {c.has_unread && (
-                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-indigo-600 rounded-full ring-2 ring-white shadow-sm shadow-indigo-600/30 animate-pulse" />
-                  )}
-                </div>
-
-                {/* Card text */}
-                <div className="flex-1 min-w-0">
-                  <div className="flex justify-between items-baseline mb-1">
-                    <span className={`text-xs truncate max-w-[130px] block ${
-                      c.has_unread ? "font-extrabold text-slate-900" : "font-bold text-slate-700"
-                    }`}>
-                      {c.lead?.first_name} {c.lead?.last_name}
-                    </span>
-                    <span className="text-[9px] text-slate-400 font-semibold">{formatTime(c.last_message_at)}</span>
-                  </div>
-
-                  <p className="text-[10px] text-slate-400 font-semibold truncate mb-1">
-                    {c.lead?.company || c.lead?.email}
-                  </p>
-
-                  <p className={`text-[11px] truncate mb-2 leading-tight ${
-                    c.has_unread ? "text-slate-800 font-bold" : "text-slate-400 font-medium"
-                  }`}>
-                    {getSnippet(c)}
-                  </p>
-
-                  <div className="flex items-center justify-between">
-                    <StatusBadge status={c.lead?.status || "NEW"} />
-                    <button
-                      type="button"
-                      onClick={(e) => toggleStar(c.id, e)}
-                      className={`text-xs transition-opacity duration-150 outline-none focus:outline-none ${
-                        isStarred
-                          ? "opacity-100 text-amber-400 hover:text-amber-500 scale-110"
-                          : "opacity-0 group-hover:opacity-60 text-slate-300 hover:text-amber-400"
-                      }`}
-                      title={isStarred ? "Unstar conversation" : "Star conversation"}
-                    >
-                      ★
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Pane 2: Conversation Chat Thread & Composer */}
-      <div className="flex-1 flex flex-col bg-white overflow-hidden">
-        {selected ? (
-          <>
-            {/* Header info */}
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between flex-shrink-0 bg-white/70 backdrop-blur-md z-10">
-              <div className="flex items-center gap-3 min-w-0">
-                <div
-                  style={{ background: getAvatarColor(selected.id) }}
-                  className="w-10 h-10 rounded-xl flex items-center justify-center text-white font-extrabold text-xs shadow-sm flex-shrink-0"
-                >
-                  {getInitials(selected.lead)}
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 mb-0.5 flex-wrap">
-                    <h2 className="text-sm font-extrabold text-slate-900 m-0 truncate max-w-[150px] sm:max-w-none">
-                      {selected.lead?.first_name} {selected.lead?.last_name}
-                    </h2>
-                    <StatusBadge status={selected.lead?.status || "NEW"} />
-                    {starredIds.includes(selected.id) && (
-                      <span className="text-amber-400 text-xs font-bold" title="Starred">★</span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-slate-400 font-bold">
-                    <a href={`mailto:${selected.lead?.email}`} className="hover:text-indigo-600 transition-colors truncate max-w-[140px] sm:max-w-none">
-                      {selected.lead?.email}
-                    </a>
-                    {selected.lead?.company && (
-                      <>
-                        <span>·</span>
-                        <span className="text-slate-500 truncate max-w-[100px] sm:max-w-none">{selected.lead?.company}</span>
-                      </>
-                    )}
-                    <span>·</span>
-                    <span className="text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded font-extrabold text-[9px] truncate max-w-[100px] sm:max-w-[150px]" title={campaignName}>
-                      {campaignName}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 flex-shrink-0">
-                <button
-                  type="button"
-                  onClick={(e) => toggleStar(selected.id, e)}
-                  className={`p-1.5 border border-slate-200 rounded-lg text-xs transition-colors hover:bg-slate-50 cursor-pointer outline-none ${
-                    starredIds.includes(selected.id) ? "text-amber-400 border-amber-200 bg-amber-50/20" : "text-slate-400"
-                  }`}
-                  title="Star/Highlight Conversation"
-                >
-                  ★
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleDetails}
-                  className={`px-2.5 py-1.5 border rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer outline-none ${
-                    showDetails
-                      ? "bg-slate-900 text-white border-slate-900 hover:bg-slate-800"
-                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                  }`}
-                >
-                  ℹ Details {showDetails ? "→" : "←"}
-                </button>
-              </div>
-            </div>
-
-            {/* Chat list */}
-            <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-5 bg-slate-50/20">
-              {Object.keys(messagesByDate).length === 0 ? (
-                <div className="text-center py-12 text-slate-400 text-xs font-semibold">No messages in this conversation.</div>
-              ) : (
-                Object.entries(messagesByDate).map(([dateStr, msgs]) => (
-                  <div key={dateStr} className="space-y-4">
-                    {/* Date line separator */}
-                    <div className="flex items-center justify-center my-4">
-                      <div className="h-[1px] bg-slate-200 flex-1" />
-                      <span className="px-3 text-[10px] text-slate-400 font-extrabold tracking-wider uppercase bg-white border border-slate-100 rounded-full py-0.5">
-                        {dateStr}
-                      </span>
-                      <div className="h-[1px] bg-slate-200 flex-1" />
-                    </div>
-
-                    {/* Messages bubbles */}
-                    {msgs.map((msg) => {
-                      const isOut = msg.direction === "OUTBOUND";
-                      return (
-                        <div key={msg.id} className="flex flex-col gap-1" style={{ alignItems: isOut ? "flex-end" : "flex-start" }}>
-                          <div className="flex items-center gap-1.5 mb-0.5">
-                            {!isOut && (
-                              <div
-                                style={{ background: getAvatarColor(selected.id) }}
-                                className="w-4 h-4 rounded-md flex items-center justify-center text-white font-extrabold text-[8px]"
-                              >
-                                {getInitials(selected.lead)}
-                              </div>
-                            )}
-                            <span className="text-[9px] text-slate-400 font-semibold">
-                              {isOut ? "You" : selected.lead?.first_name} · {new Date(msg.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-                            </span>
-                            {isOut && (
-                              <div className="w-4 h-4 rounded bg-slate-900 flex items-center justify-center shadow-sm">
-                                <svg className="w-2.5 h-2.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3">
-                                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5" />
-                                </svg>
-                              </div>
-                            )}
-                          </div>
-
-                          <div
-                            className={`max-w-[75%] p-3.5 text-xs leading-relaxed shadow-sm transition-all hover:shadow-md ${
-                              isOut
-                                ? "bg-slate-900 text-white rounded-2xl rounded-tr-none"
-                                : "bg-white text-slate-800 border border-slate-200 rounded-2xl rounded-tl-none"
-                            }`}
-                          >
-                            {msg.subject && (
-                              <p className={`margin-0 mb-1.5 text-[9px] font-extrabold tracking-wider uppercase ${isOut ? "text-indigo-300" : "text-indigo-600"}`}>
-                                Subj: {msg.subject}
-                              </p>
-                            )}
-                            <p className="margin-0 whitespace-pre-wrap break-words font-medium">{msg.body}</p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))
-              )}
-            </div>
-
-            {/* composer reply block */}
-            <div className="p-4 border-t border-slate-200 bg-slate-50/50 flex-shrink-0 flex flex-col gap-2">
-              <div className="border border-slate-200 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-100 rounded-xl bg-white transition-all shadow-sm">
-                
-                {/* Advanced Composer Toolbar */}
-                <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-100 bg-slate-50/50 rounded-t-xl text-[10px] text-slate-500 font-bold select-none">
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-400">Insert Variable:</span>
-                    {["first_name", "company", "website"].map(field => (
-                      <button
-                        key={field}
-                        type="button"
-                        onClick={() => insertVariable(field)}
-                        className="px-2 py-0.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 transition-colors cursor-pointer outline-none"
-                      >
-                        {`{${field}}`}
-                      </button>
-                    ))}
-                  </div>
-                  {replyBody.trim() && (
-                    <span className="text-indigo-600 font-extrabold animate-pulse text-[9px]">Draft auto-saved</span>
-                  )}
-                </div>
-
-                {/* Textarea */}
-                <textarea
-                  id="inbox-composer-textarea"
-                  rows={4}
-                  value={replyBody}
-                  onChange={e => handleReplyBodyChange(e.target.value)}
-                  placeholder={`Reply to ${selected.lead?.first_name || selected.lead?.email}...`}
-                  className="w-full border-0 focus:ring-0 text-xs px-4 py-3 placeholder-slate-400 resize-none outline-none text-slate-800 font-medium"
-                  onKeyDown={e => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSendReply();
-                    }
-                  }}
-                />
-
-                {/* Action footer inside composer */}
-                <div className="flex items-center justify-between px-3 py-2 bg-slate-50 border-t border-slate-100 rounded-b-xl">
-                  <span className="text-[9px] text-slate-400 font-bold flex items-center gap-1">
-                    <svg className="w-3.5 h-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5" /></svg>
-                    Sends via assigned SMTP/OAuth inbox
-                  </span>
-                  <Button
-                    size="sm"
-                    onClick={handleSendReply}
-                    disabled={sending || !replyBody.trim()}
-                    className="text-xs font-bold"
-                  >
-                    {sending ? (
-                      <>
-                        <div className="w-3 h-3 border-2 border-slate-200 border-t-white rounded-full animate-spin" />
-                        Sending...
-                      </>
-                    ) : (
-                      <>
-                        <svg className="w-3.5 h-3.5 transform rotate-45 -mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>
-                        Send Reply
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </div>
-              <p className="margin-0 text-[9px] text-slate-400 text-center font-semibold">
-                Replies are sent via SMTP client. Inbound messages are automatically detected & threaded.
-              </p>
-            </div>
-          </>
-        ) : (
-          <div className="flex-1 flex flex-col items-center justify-center gap-4 text-center p-8 bg-slate-50/10">
-            <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-500 flex items-center justify-center shadow-sm">
-              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0a2 2 0 01-2 2H6a2 2 0 01-2-2m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
-              </svg>
-            </div>
-            <div>
-              <h3 className="font-extrabold text-sm text-slate-900 m-0">Select a conversation</h3>
-              <p className="text-xs text-slate-400 mt-1 max-w-xs">{conversations.length} total · {unreadCount} unread</p>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Pane 3: Collapsible Right Lead Sidebar */}
-      {selected && showDetails && (
-        <div className="w-72 border-l border-slate-200 bg-white flex flex-col flex-shrink-0 overflow-y-auto">
-          {/* Header Panel */}
-          <div className="p-4 border-b border-slate-200 text-center flex flex-col items-center">
-            <div
-              style={{ background: getAvatarColor(selected.id) }}
-              className="w-16 h-16 rounded-2xl flex items-center justify-center text-white font-extrabold text-lg shadow-md mb-2"
-            >
-              {getInitials(selected.lead)}
-            </div>
-            <h3 className="font-extrabold text-sm text-slate-900 m-0">
-              {selected.lead?.first_name} {selected.lead?.last_name}
-            </h3>
-            <p className="text-[10px] text-slate-400 font-bold mt-0.5 truncate max-w-full">
-              {selected.lead?.company || selected.lead?.email}
-            </p>
-          </div>
-
-          <div className="p-4 space-y-4 divide-y divide-slate-100">
-            {/* Status updates section */}
-            <div className="pt-0 space-y-2">
-              <label className="text-[10px] font-extrabold tracking-wider text-slate-400 uppercase block mb-1">Lead Status</label>
-              <div className="relative">
-                <select
-                  value={selected.lead?.status || "NEW"}
-                  onChange={(e) => handleUpdateStatus(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-700 py-2 px-3 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 cursor-pointer outline-none"
-                >
-                  <option value="NEW">🆕 New Lead</option>
-                  <option value="CONTACTED">✉️ Contacted</option>
-                  <option value="REPLIED">💬 Replied</option>
-                  <option value="OUT_OF_OFFICE">🌴 Out of Office</option>
-                  <option value="INTERESTED">🔥 Interested</option>
-                  <option value="MEETING_BOOKED">📅 Meeting Booked</option>
-                  <option value="NOT_INTERESTED">❄️ Not Interested</option>
-                  <option value="WRONG_PERSON">❓ Wrong Person</option>
-                  <option value="DO_NOT_CONTACT">🚫 DND (Do Not Contact)</option>
-                  <option value="UNSUBSCRIBED">🔕 Unsubscribed</option>
-                  <option value="BOUNCED">💥 Bounced</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Campaign info section */}
-            <div className="pt-3.5 space-y-2 text-xs font-semibold text-slate-700">
-              <label className="text-[10px] font-extrabold tracking-wider text-slate-400 uppercase block">Outreach Stats</label>
-              <div className="space-y-1 bg-slate-50 rounded-xl p-3 border border-slate-100 font-semibold text-[11px] text-slate-600">
-                <div className="flex justify-between">
-                  <span>Campaign:</span>
-                  <span className="text-slate-800 font-extrabold truncate max-w-[130px]">{campaignName}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Sequence Step:</span>
-                  <span className="text-slate-800 font-extrabold">Step {selected.lead?.current_step || 0}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Created:</span>
-                  <span className="text-slate-800 font-extrabold">
-                    {selected.lead?.created_at ? new Date(selected.lead.created_at).toLocaleDateString([], { month: "short", day: "numeric" }) : "N/A"}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Contact info list */}
-            <div className="pt-3.5 space-y-2">
-              <label className="text-[10px] font-extrabold tracking-wider text-slate-400 uppercase block">Contact Information</label>
-              <div className="space-y-2 text-xs font-semibold text-slate-700">
-                <div>
-                  <span className="text-[10px] text-slate-400 block font-bold">Email Address</span>
-                  <div className="flex items-center justify-between gap-1 mt-0.5">
-                    <a href={`mailto:${selected.lead?.email}`} className="text-indigo-600 hover:underline truncate block">
-                      {selected.lead?.email}
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => { navigator.clipboard.writeText(selected.lead?.email || ""); alert("Email copied!"); }}
-                      className="text-[10px] hover:text-indigo-600 cursor-pointer p-1"
-                      title="Copy email"
-                    >
-                      📋
-                    </button>
-                  </div>
-                </div>
-
-                {selected.lead?.website && (
-                  <div>
-                    <span className="text-[10px] text-slate-400 block font-bold">Website / URL</span>
-                    <a
-                      href={selected.lead.website.startsWith("http") ? selected.lead.website : `https://${selected.lead.website}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-indigo-600 hover:underline truncate block mt-0.5"
-                    >
-                      {selected.lead.website}
-                    </a>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Custom fields section */}
-            {selected.lead?.custom_fields && Object.keys(selected.lead.custom_fields).length > 0 && (
-              <div className="pt-3.5 space-y-2">
-                <label className="text-[10px] font-extrabold tracking-wider text-slate-400 uppercase block">Custom Variables</label>
-                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-                  {Object.entries(selected.lead.custom_fields).map(([key, value]) => (
-                    <div key={key} className="flex justify-between gap-2 border-b border-slate-100 pb-1 text-[11px]">
-                      <span className="text-slate-400 truncate max-w-[100px] font-bold" title={key}>{key}</span>
-                      <span className="text-slate-700 truncate font-semibold" title={String(value)}>{String(value)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Notes Section */}
-            <div className="pt-3.5 space-y-2">
-              <label className="text-[10px] font-extrabold tracking-wider text-slate-400 uppercase block">Conversation Notes</label>
-              <textarea
-                rows={3}
-                value={noteText}
-                onChange={e => setNoteText(e.target.value)}
-                placeholder="Save custom notes about this lead..."
-                className="w-full bg-slate-50 border border-slate-200 rounded-lg text-[11px] p-2 placeholder-slate-400 outline-none text-slate-700 font-medium focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 resize-none"
-              />
-              <button
-                type="button"
-                onClick={handleSaveNote}
-                disabled={savingNote}
-                className="w-full py-1.5 bg-slate-900 text-white rounded-lg text-[11px] font-bold tracking-wide transition-colors hover:bg-slate-800 disabled:bg-slate-400 cursor-pointer outline-none"
-              >
-                {savingNote ? "Saving note..." : "Save Note"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ─── Root App ─────────────────────────────────────────────────────────────────
 export default function App() {
   const { user, loading, login, logout } = useAuth();
   if (loading) return <div className="p-10">Loading ColdReach…</div>;
   if (!user) return <LoginPage onLogin={login}/>;
-  return <Workspace key={user.id} user={user} logout={logout} legacy={{CampaignList, NewCampaignForm, CampaignDetail, Inbox, EmailAccounts}}/>;
+  return <Workspace key={user.id} user={user} logout={logout} legacy={{CampaignList, NewCampaignForm, CampaignDetail, EmailAccounts}}/>;
 }

@@ -9,7 +9,7 @@ import httpx
 from datetime import datetime, timedelta
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from email.utils import formatdate, make_msgid
+from email.utils import formataddr, formatdate, make_msgid
 from typing import Optional
 import logging
 from sqlalchemy.orm import Session
@@ -200,10 +200,10 @@ def send_email_via_smtp(
                 if os.path.exists(att.file_path):
                     with open(att.file_path, "rb") as f:
                         part = MIMEApplication(f.read(), Name=att.filename)
-                    part['Content-Disposition'] = f'attachment; filename="{att.filename}"'
+                    part.add_header("Content-Disposition", "attachment", filename=att.filename)
                     msg.attach(part)
                 else:
-                    logger.error(f"Attachment file not found at: {att.file_path}")
+                    raise FileNotFoundError("Attachment missing")
         else:
             if sequence_step.is_plain_text:
                 msg = MIMEText(body, "plain")
@@ -216,7 +216,8 @@ def send_email_via_smtp(
             msg["In-Reply-To"] = thread_message_id
             msg["References"] = thread_message_id
 
-        msg["From"] = f"{email_account.name} <{email_account.email}>"
+        msg["From"] = formataddr((email_account.name or "", email_account.email))
+        msg["List-Unsubscribe"] = f"<mailto:{email_account.email}?subject=unsubscribe>"
         msg["To"] = lead.email
         msg["Subject"] = subject
         msg["Date"] = formatdate(localtime=True)
@@ -383,7 +384,7 @@ def send_reply_via_smtp(db: Session, conversation_id: int, body: str) -> bool:
 
     # Build MIME Message
     msg = MIMEText(body, "plain")
-    msg["From"] = f"{account.name} <{account.email}>"
+    msg["From"] = formataddr((account.name or "", account.email))
     msg["To"] = lead.email
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)

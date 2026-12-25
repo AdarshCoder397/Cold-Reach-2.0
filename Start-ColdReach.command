@@ -16,7 +16,8 @@ case "${1:-preview}" in
     [[ "$answer" == LIVE ]] || exit 1
     export LIVE_SEND=true
     ;;
-  *) echo "Choose preview, pilot or live."; exit 1 ;;
+  demo) export COLDREACH_DEMO=1 ;;
+  *) echo "Choose preview, pilot, live or demo."; exit 1 ;;
 esac
   if ! backend/venv/bin/python -c 'import fastapi, celery, pandas, cryptography, sqlalchemy, uvicorn, passlib, jose, httpx, pydantic_settings, openpyxl, bcrypt, multipart, email_validator' 2>/dev/null; then
     python3.11 -m venv backend/venv
@@ -27,4 +28,5 @@ if [ ! -f frontend/dist/index.html ] || [ -n "$(find frontend/src -type f -newer
   (cd frontend && (npm run build || (npm ci && npm run build)))
 fi
 cd backend
+if [ -n "${COLDREACH_DEMO:-}" ]; then exec venv/bin/python demo.py; fi
 exec venv/bin/python local.py

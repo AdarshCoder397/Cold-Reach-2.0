@@ -12,9 +12,11 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models import (User, Lead, Campaign, CampaignStatus, LeadStatus, EmailAccount, EmailEvent,
         EmailEventType, ScheduledEmail, InboxCursor, Conversation, Suppression, Dispatch, SequenceStep)
+from app.services.campaign_engine import SHARED_DOMAINS
 from app.services.safety import blocked, suppress
 from app.services.campaign_engine import utc, eligible_at, window
 from app.models.workspace import Contact, Audit, Preferences, QueueReview
+from app.services import desk, verify
 from app.services.workspace import STAGES, FACTORS, score, emit, inspect_job, sync_contacts
 
 router=APIRouter(prefix="/workspace")
@@ -48,6 +50,81 @@ def options(db,uid):
     return db.get(Preferences,uid) or Preferences(owner=uid,rules={},knowledge={},paused=False)
 
 
+def home_zone(db,uid,pref):
+    """Chosen zone, else the newest campaign's, so days line up with the market being worked."""
+    newest=db.query(Campaign.timezone).filter_by(owner_id=uid).order_by(Campaign.id.desc()).first()
+    return ZoneInfo(pref.rules.get("zone") or (newest and newest[0]) or "Asia/Dubai")
+
+
+def owned(db,user,cid):
+    c=db.query(Campaign).filter_by(id=cid,owner_id=user.id).first()
+    if not c: raise HTTPException(404,"Campaign not found")
+    return c
+
+
+def talk(db,user,cid):
+    conv=db.query(Conversation).join(Campaign,Campaign.id==Conversation.campaign_id).filter(
+        Conversation.id==cid,Campaign.owner_id==user.id).first()
+    if not conv: raise HTTPException(404,"Conversation not found")
+    return conv
+
+
+@router.get("/launch/{cid}")
+def launch(cid:int,db:Session=DB,user:User=AUTH):
+    return desk.launch_check(db,owned(db,user,cid))
+
+
+@router.get("/verdict/{cid}")
+def verdict(cid:int,db:Session=DB,user:User=AUTH):
+    return desk.verdict(db,owned(db,user,cid))
+
+
+@router.get("/domains")
+def domains(db:Session=DB,user:User=AUTH):
+    names={a.email.rpartition("@")[2].lower() for a in db.query(EmailAccount).filter_by(owner_id=user.id)}
+    if settings.DEMO:
+        return [dict(domain=n,spf="v=spf1 sample",dmarc="v=DMARC1 sample") for n in sorted(names)]
+    return [dict(domain=n,free=True) if n in SHARED_DOMAINS else desk.domain_records(n) for n in sorted(names)]
+
+
+@router.get("/inbox")
+def inbox(db:Session=DB,user:User=AUTH):
+    return desk.conversations(db,user.id)
+
+
+@router.get("/inbox/{cid}/suggestions")
+def suggest(cid:int,db:Session=DB,user:User=AUTH):
+    return desk.suggestions(talk(db,user,cid))
+
+
+class Snooze(BaseModel):
+    until:date
+
+
+@router.post("/inbox/{cid}/snooze")
+def snooze(cid:int,data:Snooze,db:Session=DB,user:User=AUTH):
+    conv=talk(db,user,cid)
+    sync_contacts(db,user.id)
+    p=db.query(Contact).filter_by(owner=user.id,email=conv.lead.email.lower()).one()
+    p.due=data.until.isoformat()
+    conv.has_unread=False
+    emit(db,user.id,p.email,"Snoozed until "+p.due)
+    db.commit()
+    return {"due":p.due}
+
+
+@router.get("/contacts/{cid}/emails")
+def emails(cid:int,db:Session=DB,user:User=AUTH):
+    """Exactly what this person would receive, worded as the sender would word it."""
+    p=find(db,user,cid)
+    out=[]
+    for lead in db.query(Lead).join(Campaign).filter(Campaign.owner_id==user.id,func.lower(Lead.email)==p.email,Lead.is_deleted==False):
+        out.append(dict(campaign=lead.campaign.name,variant=lead.sequence.name if lead.sequence else "",
+            steps=[dict(step=s.step_number,wait=s.delay_days_min,subject=sub,body=body,sent=s.step_number<=lead.current_step)
+                   for s,sub,body in desk.rendered(lead)]))
+    return out
+
+
 @router.get("")
 def overview(db:Session=DB,user:User=AUTH):
     from app.services.maintenance import heartbeat
@@ -55,7 +132,7 @@ def overview(db:Session=DB,user:User=AUTH):
     sync_contacts(db,uid)
     pref=options(db,uid)
     now=datetime.utcnow()
-    tz=ZoneInfo(pref.rules.get("zone","America/New_York"))
+    tz=home_zone(db,uid,pref)
     today=now.replace(tzinfo=ZoneInfo('UTC')).astimezone(tz).date()
     first=today-timedelta(days=13)
     days=[(first+timedelta(days=i)).isoformat() for i in range(14)]
@@ -91,22 +168,29 @@ def overview(db:Session=DB,user:User=AUTH):
     suppressed={s.email:s.reason for s in db.query(Suppression).filter_by(owner_id=uid)}
     memberships=defaultdict(list)
     demand=Counter()
+    facts={}
     from app.models import Sequence
     steps={}
     for st in db.query(SequenceStep).join(Sequence).filter(Sequence.campaign_id.in_(campaigns)):
         steps[st.sequence_id,st.step_number]=st
     for lead in db.query(Lead).filter(Lead.campaign_id.in_(campaigns),Lead.is_deleted==False):
         memberships[lead.email.lower()].append(dict(id=lead.id,campaign=lead.campaign_id,status=lead.status.value,step=lead.current_step))
+        facts[lead.email.lower()]=(lead.custom_fields or {},lead.company)
         st=steps.get((lead.sequence_id,lead.current_step+1))
         if st and lead.status==LeadStatus.CONTACTED and campaigns[lead.campaign_id]['status']=='ACTIVE' and lead.email.lower() not in suppressed:
             due=eligible_at(lead,st).replace(tzinfo=ZoneInfo('UTC')).astimezone(tz).date()
             demand[max(0,(due-today).days)]+=1
+    checks=verify.known(db,uid)
     contacts=[]
     for p in db.query(Contact).filter_by(owner=uid).order_by(Contact.updated.desc(),Contact.id.desc()):
-        contacts.append(dict(id=p.id,name=p.name,email=p.email,company=p.company,tags=p.tags,value=p.value,
+        fields,firm=facts.get(p.email,({},p.company))
+        verdict=checks.get(p.email,("unchecked","Not checked yet"))
+        points,why=desk.fit({"evidence":p.evidence,"personalization":p.opener,**fields,"bouncer_status":"deliverable" if verdict[0]=="valid" else ""})
+        contacts.append(dict(check=verdict[0],check_note=verdict[1],fit=points,why=why,firm=desk.firm_key(p.email,p.company or firm),role=str(fields.get("role") or ""),
+            workflow=str(fields.get("workflow") or fields.get("suggested_workflow") or ""),id=p.id,name=p.name,email=p.email,company=p.company,tags=p.tags,value=p.value,
             due=p.due,hold=p.hold,stage=p.stage,score=score(p),permitted=bool(p.permission),suppressed=suppressed.get(p.email),
             memberships=memberships[p.email]))
-    return dict(mode="pilot" if settings.LIVE_SEND and settings.PILOT_RECIPIENT else "live" if settings.LIVE_SEND else "preview",
+    return dict(demo=settings.DEMO,offers=desk.OFFERS,actions=desk.next_actions(db,uid,str(today)),mode="pilot" if settings.LIVE_SEND and settings.PILOT_RECIPIENT else "live" if settings.LIVE_SEND else "preview",
         paused=pref.paused,zone=str(tz),today=str(today),series=[dict(day=k,**v) for k,v in series.items()],
         accounts=accounts,review=review,contacts=contacts,campaigns=list(campaigns.values()),activity=activity,
         queued=jobs(db,uid).count(),suppressed=len(suppressed),stages=STAGES,factors=FACTORS,
@@ -171,6 +255,73 @@ def edit(cid:int,data:Edit,db:Session=DB,user:User=AUTH):
         emit(db,user.id,p.email,"Moved to "+p.stage if 'stage' in changed else "Updated "+", ".join(changed))
     db.commit()
     return profile(p)
+
+
+def addresses(db,uid):
+    """Everyone who could still be emailed, once each."""
+    from app.models.workspace import EmailCheck
+    gone={e for (e,) in db.query(Suppression.email).filter_by(owner_id=uid)}
+    people=[e for (e,) in db.query(Contact.email).filter_by(owner=uid).order_by(Contact.id) if e not in gone]
+    return people,verify.known(db,uid)
+
+
+@router.get("/verification")
+def verification(db:Session=DB,user:User=AUTH):
+    people,checks=addresses(db,user.id)
+    job=verify.jobs.get(user.id)
+    return dict(total=len(people),counts=Counter(checks.get(e,("unchecked",))[0] for e in people),available=not settings.DEMO,
+        running=bool(job and job["thread"].is_alive()),done=job["done"] if job else 0,of=job["total"] if job else 0,
+        waiting=bool(job and job["waiting"]),error=job["error"] if job else "")
+
+
+class Verify(BaseModel):
+    scope:Literal["unchecked","unconfirmed"]="unchecked"
+    contact:int|None=None
+
+
+@router.post("/verification")
+def verify_now(data:Verify,db:Session=DB,user:User=AUTH):
+    """Asks each person's mail server whether the mailbox exists. No email is sent."""
+    if settings.DEMO: raise HTTPException(409,"The demo cannot contact mail servers")
+    from app.core.database import SessionLocal
+    if data.contact:
+        todo=[find(db,user,data.contact).email]
+        job=verify.jobs.get(user.id)
+        if job and job["thread"].is_alive(): raise HTTPException(409,"A check is already running")
+    else:
+        people,checks=addresses(db,user.id)
+        wanted=("unchecked",) if data.scope=="unchecked" else ("unchecked","unknown")
+        todo=[e for e in people if checks.get(e,("unchecked",))[0] in wanted]
+    if todo: verify.start(user.id,todo,SessionLocal)
+    return {"checking":len(todo)}
+
+
+@router.delete("/verification")
+def verify_stop(user:User=AUTH):
+    job=verify.jobs.get(user.id)
+    if job: job["stop"].set()
+    return {"ok":True}
+
+
+@router.get("/verification/unconfirmed")
+def unconfirmed(db:Session=DB,user:User=AUTH):
+    people,checks=addresses(db,user.id)
+    return [e for e in people if checks.get(e,("unchecked",))[0] in ("unchecked","unknown")]
+
+
+class Results(BaseModel):
+    text:str=Field(max_length=20_000_000)
+
+
+@router.post("/verification/import")
+def verify_import(data:Results,db:Session=DB,user:User=AUTH):
+    """Results from any other verifier, for addresses this computer could not confirm."""
+    try: found=verify.read_csv(data.text)
+    except ValueError as error: raise HTTPException(422,str(error))
+    people=set(addresses(db,user.id)[0])
+    found={e:r for e,r in found.items() if e in people}
+    verify.record(db,user.id,found,"Import")
+    return dict(matched=len(found),counts=Counter(r[0] for r in found.values()))
 
 
 @router.post("/contacts/{cid}/suppress")
@@ -245,10 +396,12 @@ class Rules(BaseModel):
     review:bool=False
     permission:bool=False
     optout:bool=False
+    verified:bool=False
     min_score:int=Field(0,ge=0,le=100)
     advance:bool=False
     remind:bool=False
-    zone:str="America/New_York"
+    one_per_firm:bool=True
+    zone:str="Asia/Dubai"
 
 
 class Knowledge(BaseModel):

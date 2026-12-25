@@ -5,10 +5,12 @@ import unittest
 from collections import Counter
 from datetime import datetime, timedelta
 from unittest.mock import patch, MagicMock
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 tmp = tempfile.TemporaryDirectory()
-os.environ.update(DATABASE_URL="sqlite:///" + tmp.name + "/test.sqlite", LIVE_SEND="false", COLDREACH_LOCAL="1")
+os.environ.update(DATABASE_URL="sqlite:///" + tmp.name + "/test.sqlite", LIVE_SEND="false", COLDREACH_LOCAL="1",
+                  SECRET_KEY="test-only-" * 5, ENCRYPTION_KEY=Fernet.generate_key().decode())
 from main import app, settings, engine
 from app.models import *
 from app.core.database import SessionLocal
@@ -26,6 +28,9 @@ class Tests(unittest.TestCase):
         self.db = db = SessionLocal()
         self.addCleanup(db.close)
         settings.LIVE_SEND = False
+        # Seeded people share example.com and send at once; test_delivery covers both rules.
+        settings.SEND_GAP_MINUTES = 0
+        plan.ONE_PER_FIRM = False
         self.now = datetime.utcnow()
         self.window = patch.object(plan, "window", return_value=(self.now-timedelta(hours=1), self.now+timedelta(hours=7)))
         self.window.start()

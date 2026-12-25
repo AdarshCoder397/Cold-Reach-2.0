@@ -1,5 +1,20 @@
 # ColdReach on your Mac
 
+## What is new in version 3
+
+* **Today** ranks what needs you, with replies first.
+* **Launch check** reads every email as each person would get it. It asks you to confirm any result stated as fact and your permission position, then forecasts the campaign. It opens whenever you activate a campaign.
+* **Inbox** sorts replies by what the person wants, offers a draft answer and can bring a conversation back later. Command Enter sends. Your status choice stands until the person writes again.
+* **One person per firm at a time.** Colleagues wait two weeks and stay on hold if anyone at the firm replies. Change this under Automations.
+* **Contacts** show a fit score with its reasons and the exact emails each person gets.
+* **Verify** in Contacts asks each person's mail server whether the mailbox exists. It is free, has no limit and sends no email. Dead addresses are never emailed. Outlook, Hostinger, Zoho and some others refuse checks from home internet connections. Download those, run them through any verifier and add its results file. Hosted verifiers may keep the lists you give them, so read their privacy policy first.
+* **Results** counts people, not messages, and only names a winning variant when the data supports it.
+* **Demo** opens invented brokerages from a separate database on port 8100. It cannot send email, and it starts fresh each time:
+
+```bash
+./Start-ColdReach.command demo
+```
+
 ## Version 2 desktop workspace
 
 **Open ColdReach.app** from the project folder. Keep the app beside Start-ColdReach.command and the backend and frontend directories. The Mac app uses the project's Python environment and frontend build. It is locally signed, not notarized for distribution. It uses the same database and login as the local launcher, though you may need to sign in again. Do not open the launcher and app at the same time.
@@ -8,7 +23,7 @@
 * To choose **Pilot**, quit the app including the menu bar process. Launch it while holding Option until the delivery dialog appears. Choose Pilot and enter one address you control. Check the mode in the title bar before activation. Terminal pilot mode below remains available.
 * **Live** requires typing LIVE. This can release previously queued mail. Review the queue and pause other campaigns before enabling it. Quit and relaunch normally to return to Preview.
 * Closing the window keeps the app in the menu bar. Use the menu to reopen it, pause scheduled sends for the signed-in workspace, or quit. An email already submitted to Gmail cannot be recalled. Quitting stops the local process. No login item is installed.
-* Press Command K for search or Command N for a campaign. The reporting day defaults to New York. Queue timestamps use your Mac's time zone.
+* Press Command K for search or Command N for a campaign. The reporting day defaults to Dubai. Queue timestamps use your Mac's time zone.
 
 ### First workflow
 
@@ -17,7 +32,7 @@
 3. In **Knowledge**, save an offer, writing style, verified proof, signature and opt-out line. Draft Studio offers offline templates or an optional installed Ollama model. It can send selected evidence, knowledge and, for reply drafting, the last incoming message to that local model. Use a local-only model. No model or paid AI account is bundled.
 4. In **Draft studio**, approve an opener before enrolling a contact. Enrollment copies the saved opener into {{personalization}} for that campaign. Later changes to contacts do not rewrite campaign content. Other drafts can be copied into the editor. The teleprompter can record camera and voice where browser permissions allow. Save the recording before closing it. No automatic video sharing.
 5. Choose **New campaign**, create a draft and enroll your saved contact from its profile. Alternatively import a CSV from Campaigns. Assign an inbox and a sequence. After activation, check **Sending queue** on an active day. Approval is specific to the queued message. Replanning or rescheduling may require fresh review. Hold pauses that contact across campaigns. Permanent suppression cancels pending work.
-6. In **Pipeline**, drag a deal to a new stage or edit the contact. Reminders appear in Today. Automatic stage and reminder changes are optional. Follow-up demand counts only the immediate outstanding next step for each contacted lead. It is an estimate before sender availability, contact holds and limits. Analytics counts reply messages, not unique leads. Sales values are entered manually.
+6. In **Pipeline**, drag a deal to a new stage or edit the contact. Reminders appear in Today. Automatic stage and reminder changes are optional. Follow-up demand counts only the immediate outstanding next step for each contacted lead. It is an estimate before sender availability, contact holds and limits. Results counts people, not reply messages. Sales values are entered manually.
 7. **System** shows worker errors, reviews, campaign IDs and encrypted backups. If an inbox is disconnected, verify it under Email accounts. No local software runs while the Mac is asleep or off.
 
 ### Backups and upgrades
@@ -30,14 +45,14 @@ To verify a backup, quit ColdReach and extract into a **new** file. Replace SNAP
 backend/venv/bin/python backend/restore_snapshot.py .local/backups/SNAPSHOT .local/recovered.sqlite
 ```
 
-The pre-upgrade project sources and database were copied to .local/before-v2 on this Mac. For local development use bash desktop/build.sh to rebuild the native shell with Apple Command Line Tools installed. Rebuild the frontend with npm run build inside frontend. Run backend tests with the command at the bottom. The optional UI smoke test runs from frontend with node tests/workspace.cjs and requires jsdom 26.1.0 in the test environment. It uses a synthetic workspace.
+For local development use bash desktop/build.sh to rebuild the native shell with Apple Command Line Tools installed. Rebuild the frontend with npm run build inside frontend. Run backend tests with the command at the bottom. The optional UI smoke test runs from frontend with node tests/workspace.cjs and requires jsdom 26.1.0 in the test environment. It uses a synthetic workspace.
 
 ## Terminal startup with delivery off
 
 Double-click **Start-ColdReach.command** in Finder. If macOS asks you to use Terminal, run these commands from Terminal.
 
 ```bash
-cd /Users/adarsh/Downloads/ColdReach-main
+cd path/to/ColdReach
 ./Start-ColdReach.command
 ```
 
@@ -99,8 +114,12 @@ Keep .local/settings.env, .local/coldreach.sqlite, .env, backend/.env and any se
 Run the isolated checks from the project folder. Tests use a temporary database and simulated mail servers.
 
 ```bash
-(cd backend && venv/bin/python -W ignore -m unittest test_coldreach test_workspace)
+(cd backend && venv/bin/python -W ignore -m unittest test_coldreach test_workspace test_replies test_delivery test_desk test_demo test_verify)
 (cd frontend && npm run build)
 ```
 
 The separate Docker deployment uses docker compose --env-file .local/settings.env up --build and a separate frontend dev server. It requires Docker and independent verification. Preserve any existing deployment keys before changing configurations. Do not run its workers against the local launcher database.
+
+## License
+
+MIT. See LICENSE.

@@ -31,7 +31,11 @@ w.fetch = async (path) => ({
         : path === "/api/workspace/queue"
           ? q
           : path.startsWith("/api/workspace/contacts/")
-            ? { ...d.contacts[0], research: {}, events: [] }
+            ? path.endsWith("/emails") ? [] : { ...d.contacts[0], research: {}, events: [] }
+            : path.startsWith("/api/workspace/launch/")
+              ? { checks: [{ level: "confirm", title: "Results stated as fact", detail: "", items: ["Saved 48 hours."] }], ready: true, forecast: { people: 1, firms: 1, per_day: 1, sending_days: 1, weeks: 1, largest_firm: 1 } }
+              : path.startsWith("/api/workspace/verdict/")
+                ? { rows: [], text: "Not enough data yet.", winner: null }
             : [],
 });
 const wait = () => new Promise((r) => setTimeout(r, 100));
@@ -66,6 +70,17 @@ async function run() {
       await wait();
     }
   }
+  by('button[title="Today"]').click();
+  await wait();
+  by(".cr-hero button").click();
+  await wait();
+  const go = by(".cr-launch .primary");
+  assert(go.disabled, "launch waits for the claim to be confirmed");
+  by(".cr-launch input[type=checkbox]").click();
+  await wait();
+  assert(!go.disabled, "launch opens once confirmed");
+  by(".cr-launch button").click();
+  await wait();
   w.dispatchEvent(new w.KeyboardEvent("keydown", { key: "k", metaKey: true }));
   await wait();
   assert(by(".cr-modal"));

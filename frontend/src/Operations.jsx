@@ -1,3 +1,4 @@
+import { Tag, Zones } from "./ui";
 import { useState, useEffect } from "react";
 import { ws } from "./api";
 import { Heading, local } from "./Workspace";
@@ -157,10 +158,20 @@ export function Queue({ d, run, edit, say }) {
 export function Preferences({ page, d, run }) {
   const rules = page === "Automations";
   const [data, set] = useState(
-    rules ? { zone: d.zone, min_score: 0, ...d.rules } : d.knowledge,
+    rules ? { zone: d.zone, min_score: 0, one_per_firm: true, ...d.rules } : d.knowledge,
   );
   const change = (k, v) => set({ ...data, [k]: v });
   const cards = [
+    [
+      "one_per_firm",
+      "Contact one person per firm at a time",
+      "Colleagues wait two weeks, and stay on hold if anyone at the firm replies.",
+    ],
+    [
+      "verified",
+      "Only start with confirmed addresses",
+      "Hold first emails unless the mailbox is confirmed. Dead addresses are always skipped.",
+    ],
     [
       "permission",
       "Require a permission record",
@@ -221,7 +232,7 @@ export function Preferences({ page, d, run }) {
             ))}
             <div className="cr-two">
               <label>
-                Minimum score for initial email
+                Minimum research checklist score before a first email
                 <input
                   type="number"
                   min="0"
@@ -236,16 +247,7 @@ export function Preferences({ page, d, run }) {
                   value={data.zone}
                   onChange={(e) => change("zone", e.target.value)}
                 >
-                  {[
-                    "America/New_York",
-                    "America/Chicago",
-                    "America/Denver",
-                    "America/Los_Angeles",
-                    "Asia/Kolkata",
-                    "UTC",
-                  ].map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
+                  <Zones current={data.zone} />
                 </select>
               </label>
             </div>
@@ -342,7 +344,7 @@ export function Monitor({ d, run, go }) {
                 <tr key={x.id}>
                   <td>
                     {x.email}
-                    <small>{x.enabled ? x.health : "Disabled"}</small>
+                    <small>{x.enabled ? x.health[0] + x.health.slice(1).toLowerCase() : "Disabled"}</small>
                   </td>
                   <td>{x.new}/10</td>
                   <td>{x.follow}/6</td>
@@ -370,6 +372,7 @@ export function Monitor({ d, run, go }) {
           ))}
         </details>
       </div>
+      <Domains />
       <div className="cr-split">
         <section className="cr-card">
           <h2>Check Gmail Sent before retrying</h2>
@@ -411,5 +414,26 @@ export function Monitor({ d, run, go }) {
         ))}
       </section>
     </>
+  );
+}
+
+const mark = (v, missing) => v === null ? <Tag>Lookup failed</Tag> : v ? <Tag kind="good">Set</Tag> : <Tag kind="bad">{missing}</Tag>;
+function Domains() {
+  const [rows, set] = useState(null);
+  useEffect(() => { ws("/domains").then(set).catch(() => set([])); }, []);
+  if (!rows?.length) return null;
+  return (
+    <section className="cr-card">
+      <h2>Sending domains</h2>
+      <p>SPF and DMARC tell mail providers that your messages are genuine. Check DKIM with your mail provider.</p>
+      <div className="cr-scroll"><table>
+        <thead><tr><th>Domain</th><th>SPF</th><th>DMARC</th></tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.domain}><td>{r.domain}</td>{r.free
+            ? <td colSpan={2}>Free address, managed by the provider. Prospects cannot see your company in it.</td>
+            : <><td>{mark(r.spf, "Missing")}</td><td>{mark(r.dmarc, "Missing")}</td></>}</tr>
+        ))}</tbody>
+      </table></div>
+    </section>
   );
 }

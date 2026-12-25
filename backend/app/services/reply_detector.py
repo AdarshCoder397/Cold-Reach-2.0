@@ -14,14 +14,14 @@ import logging
 import re
 import html
 from html.parser import HTMLParser
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email.header import decode_header
 from typing import Optional, Tuple
 from sqlalchemy.orm import Session
 
 from app.models import (
     Lead, LeadStatus, EmailAccount, Conversation,
-    Message, MessageDirection, EmailEvent, EmailEventType
+    Message, MessageDirection, EmailEvent, EmailEventType, SequenceStep
 )
 from app.services.campaign_engine import cancel_pending_emails_for_lead
 
@@ -30,65 +30,103 @@ logger = logging.getLogger(__name__)
 
 # ── Intent detection keywords ─────────────────────────────────────────────────
 
+_MONTHS = "january|february|march|april|may|june|july|august|september|october|november|december"
+_DAYS = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+
+OPT_OUT_PATTERNS = [
+    r"^\W*stop\W*$",
+    r"\bunsubscribe\b",
+    r"\bopt(ing)?[ -]?out\b",
+    r"\bremove (me|us|my|this|our)\b",
+    r"\btake (me|us) off\b",
+    # "Don't contact me", but not "we don't contact leads fast enough".
+    r"\b(do not|don'?t|never) (contact|e-?mail|message|write to) (me|us|this|again)\b",
+    r"(^|[.!?,;]\s*|\bplease )(do not|don'?t|never) (contact|e-?mail|message)\b",
+    r"\bremove\W*$",
+    r"\b(this is|marked? (this |you )?as|report(ed|ing)? (this |you )?(as|for)) spam\b|\bi('ll| will) report\b",
+    r"\bstop (e-?mailing|contacting|messaging|sending|writing)\b",
+]
+
+# Automatic replies announce themselves in the subject; people rarely do.
+OOO_SUBJECT = r"out of (the )?office|auto(matic)?[- ]?(reply|response)|\bvacation\b|\bannual leave\b"
 OOO_PATTERNS = [
     r"out of (the )?office",
-    r"on (vacation|leave|holiday|pto|parental leave)",
-    r"away (from|until|till)",
-    r"will (be )?back",
-    r"auto.?reply",
-    r"automatic (reply|response)",
-    r"i('m| am) (currently )?away",
-    r"currently unavailable",
-    r"returning on",
-    r"return(ing)? (on|from)",
+    r"\bon (vacation|(annual |maternity |paternity |parental |sick )?leave|holiday|pto)\b",
+    r"\baway (from|until|till)\b",
+    r"\b(i'?m|i am) (currently )?away\b",
+    r"\bback (in the office|at work)\b",
+    rf"\b(be back|return(ing)?) (on |from )?({_DAYS}|{_MONTHS}|\d)",
+    r"\bauto(matic)?[- ]?(reply|response)\b",
+    r"\bcurrently unavailable\b",
+]
+
+NOT_NOW_PATTERNS = [
+    r"\bnot (a |the )?(good|right|best|great) time\b",
+    r"\bnot (right now|now|at the moment|at this time|just yet|yet)\b",
+    r"\b(good|fine|set) for now\b",
+    r"\b(maybe|perhaps|try|ping|contact|email|message|reach out|check|circle back|come back)\b[^.?!\n]{0,30}\b(later|again|next (week|month|quarter|year)|in (a few|a couple|\d+|" + _MONTHS + r"))\b",
+    r"\bcircle back\b",
 ]
 
 NOT_INTERESTED_PATTERNS = [
-    r"not interested",
-    r"no thank(s| you)",
-    r"(please )?remove me",
-    r"unsubscribe",
-    r"don'?t (contact|email|reach out)",
-    r"stop (emailing|contacting|sending)",
-    r"not (the right|a good) (fit|time|match)",
-    r"not for (us|me)",
-    r"we('re| are) (all set|good|happy|not looking)",
-    r"(not|no longer) (in (the )?market|interested|looking)",
+    r"\b(not|no longer|isn'?t|aren'?t) (really |currently )?(interested|looking|in the market)\b",
+    r"\bno,? (thanks|thank you|thx)\b",
+    r"^\W*(no|nope|pass)\W*$",
+    r"\bnot (for (us|me)|a (good )?fit|a match|needed|required)\b",
+    r"\b(we'?re|we are|i'?m|i am) (all set|good|fine|sorted)\s*([.,!]|$|thanks|thank you|as we are)",
+    r"\b(no need|don'?t need|do not need)\b",
+]
+
+# Leaving a company or reaching the wrong inbox makes this address useless.
+WRONG_PERSON_PATTERNS = [
+    r"\bwrong (person|address|e-?mail|contact)\b",
+    r"\b(i'?m|i am|is) no longer (at|with|in|working)\b",
+    r"\b(have|has|'ve) left the (company|business|firm)\b",
+    r"\bnot my (department|team)\b",
+]
+
+# A pointer to a colleague is a warm lead, not a dead one.
+REFERRAL_PATTERNS = [
+    r"\b(speak|talk|write|reach out) (to|with) (my|our) (\w+ )?(colleague|partner|manager|director|team|assistant|boss|broker)",
+    r"\b(contact|e-?mail|try) (my|our) (\w+ )?(colleague|partner|manager|director|assistant|boss|broker)",
+    r"\bcontact .{2,60} instead\b",
+    r"\bnot the right (person|contact)\b",
+    r"\b(he|she|they) (handles?|manages?|looks? after|is in charge)\b",
+    r"\b(forwarded|passed) (this|your|it)\b",
+]
+
+# Booked means agreed. Asking for a call is interest, and still needs a time.
+MEETING_PATTERNS = [
+    r"\bsend (me |us |over |through )*(the |an? )?(calendar )?invit",
+    r"\b(meeting|call|demo|invite) (is |has been )?(confirmed|booked|scheduled|accepted)\b",
+    r"\bi(('| ha)ve)? (just )?(booked|scheduled|accepted)\b",
+    rf"\b(see|speak to|talk to) you (then|on ({_DAYS})|tomorrow|{_DAYS})\b",
+    rf"\blet'?s (do|say|meet|speak|talk)( on)? (tomorrow|{_DAYS})\b",
+    r"\blooking forward to (our|the) (call|meeting|demo|chat)\b",
 ]
 
 INTERESTED_PATTERNS = [
-    r"(sounds|looks|seems) (good|great|interesting|promising)",
-    r"(i'?m|we'?re) interested",
-    r"tell me more",
-    r"(can|could) (you|we) (schedule|set up|arrange|book)",
-    r"(let'?s|let us) (talk|chat|connect|discuss|meet)",
-    r"(i'?d|we'?d) (like|love|want) to (learn|know|hear|see)",
-    r"(please )?send (me|us) (more|the|your)",
-    r"(what'?s|what is) (the )?price",
-    r"(how much|pricing|cost)",
-    r"(i'?m|i am) (open|happy|glad) to",
-    r"when (are you|is a good time)",
-    r"(free|available) (for a )?call",
+    r"^\W*(yes|yeah|yep|sure|ok|okay|absolutely|definitely|go ahead|please do)\b[^?]{0,40}$",
+    r"\b(sounds|looks|seems) (good|great|interesting|promising|useful)\b",
+    r"\b(i'?m|i am|we'?re|we are) (very |quite |definitely )?(interested|keen|open|happy|glad)\b",
+    r"\b(very|quite) (keen|interested)\b",
+    r"\btell me more\b|\bmore (info|information|details)\b",
+    r"\b(can|could|shall) (you|we|i) (please )?(schedule|set up|arrange|book|call|show|send|share|speak|talk|meet)\b",
+    r"\b(let'?s|let us) (talk|chat|connect|discuss|meet|do it|speak)\b",
+    r"\b(i'?d|we'?d|i would|we would) (like|love|want) to\b",
+    r"^\W*interested\b",
+    r"\b(send|e-?mail|whatsapp) (me|us|it|over|through|the|a|your)\b",
+    r"\b(send|share|forward)\b.{0,30}\b(details|info|information|portfolio|profile|sample|samples|demo|deck|brochure|examples?)\b",
+    r"\bhow (does|would|do|will) (it|this|that|you)\b",
+    r"\b(stop by|drop by|come (by|to|over)|visit) (at )?(our|my|the) office\b",
+    r"\b(price|prices|pricing|how much|cost|costs|rates|fees)\b",
+    r"\b(call|ring|whatsapp) me\b",
+    r"\bwhen (are you|can we|can you|is a good time)\b",
+    r"\b(free|available) (for a |to )?(call|chat|talk|meet)\b",
 ]
 
-MEETING_PATTERNS = [
-    r"(book|schedule|set up|arrange|confirm) (a |the )?(meeting|call|demo|session|time)",
-    r"(meeting|call|demo) (is |has been )?(confirmed|booked|scheduled|set)",
-    r"(i|we) (have |'ve )?(confirmed|booked|accepted)",
-    r"calendly",
-    r"(see|talk|speak) (you|to you) (then|soon|on)",
-    r"looking forward to (our|the) (call|meeting|demo|chat)",
-]
-
-WRONG_PERSON_PATTERNS = [
-    r"wrong (person|address|email|contact)",
-    r"not (the right|my) (person|department|team)",
-    r"you (have|'ve) (the )?wrong",
-    r"(i|this) (don'?t|doesn'?t) (handle|manage|deal with|work on)",
-    r"(please )?contact (.+) instead",
-    r"(i'?m|i am) no longer (at|with|in)",
-    r"(i|this email) (has been|is) (transferred|moved|forwarded)",
-]
+# Asking where the address came from deserves a personal answer, never a sales label.
+SOURCE_PATTERNS = [r"\b(how|where) did you (get|find) (my|our|this)\b"]
 
 
 class HTMLTextExtractor(HTMLParser):
@@ -133,82 +171,122 @@ def clean_html(html_content: str) -> str:
         return html.unescape(text).strip()
 
 
+_SIGN_OFF = r"(many |kind |best |warm |with )*(thanks|thank you|thx|regards|best|cheers|sincerely|warmly)( (&|and) regards)?"
+_QUOTE_INTRO = r"^(on|em|el|le|am|في)\b.{4,200}(wrote|escreveu|escribió|a écrit|schrieb|كتب)\s*:?\s*$"
+_HEADER = r"^\*?(from|de|von|من)\s*:\*?\s"
+_HEADER_NEXT = r"^\*?(sent|date|to|subject|cc|enviad[ao]|para|assunto|data)\s*:"
+
+
+def _is_signature(tail) -> bool:
+    """True when the lines after a sign-off look like a name block rather than more message."""
+    tail = [x.strip() for x in tail if x.strip()]
+    if not tail:
+        return True
+    return (len(tail) <= 10 and len(tail[0].split()) <= 4 and tail[0][-1] not in "?.!:"
+            and not any("?" in x and "http" not in x for x in tail))
+
+
 def strip_reply_thread(body: str) -> str:
-    if not body:
-        return ""
-    
-    lines = body.splitlines()
-    clean_lines = []
-    
+    """The person's own words: quoted history and signature removed, everything else kept."""
+    lines = (body or "").splitlines()
+    kept = []
     for i, line in enumerate(lines):
-        stripped = line.strip()
-        
-        # Stop at quoted lines
-        if stripped.startswith(">") or stripped.startswith("|"):
+        text = line.strip()
+        joined = " ".join(x.strip() for x in lines[i:i + 3] if x.strip())
+        if text.startswith(">") or re.match(r"^(-{2,}|_{4,}|-+\s*original message\s*-+)$", text, re.I):
             break
-            
-        # Stop at common email thread headers
-        if re.search(r"^\s*on\s+.*wrote\s*:", stripped, re.IGNORECASE):
+        if re.match(_QUOTE_INTRO, text, re.I) or (
+                re.match(r"^on\b.*\d", text, re.I) and re.match(_QUOTE_INTRO, joined.split(":>")[0].split(": >")[0] + (
+                    ":" if ": >" in joined else ""), re.I)):
             break
-        if re.search(r"wrote\s*:", stripped, re.IGNORECASE):
+        if re.match(_HEADER, text, re.I) and any(re.match(_HEADER_NEXT, x.strip(), re.I) for x in lines[i + 1:i + 5]):
             break
-        if re.search(r"^\s*from\s*:", stripped, re.IGNORECASE):
-            break
-        if re.search(r"^\s*to\s*:", stripped, re.IGNORECASE):
-            break
-        if re.search(r"^\s*date\s*:", stripped, re.IGNORECASE):
-            break
-        if re.search(r"^\s*subject\s*:", stripped, re.IGNORECASE):
-            break
-        if re.search(r"^-+original message-+$", stripped, re.IGNORECASE):
-            break
-        if re.search(r"^____+$", stripped):
-            break
-        if re.search(r"^----+$", stripped):
-            break
-            
-        # Check for wrapped "On ... wrote:" header
-        if stripped.lower().startswith("on ") and i + 1 < len(lines) and "wrote:" in lines[i+1].lower():
-            break
-        if stripped.lower().startswith("on ") and i + 2 < len(lines) and not lines[i+1].strip() and "wrote:" in lines[i+2].lower():
-            break
-            
-        # Check for signature separators or starts
-        if clean_lines:
-            sig_markers = ["--", "thanks", "regards", "best regards", "sincerely", "warmly", "thanks & regards", "thanks and regards"]
-            if stripped.lower() in sig_markers or any(stripped.lower().startswith(m + ",") for m in sig_markers) or any(stripped.lower().startswith(m + " ") for m in sig_markers):
+        if any(x.strip() for x in kept):
+            if re.match(rf"^{_SIGN_OFF}[\s,.!]*$", text, re.I) and _is_signature(lines[i + 1:]):
                 break
-                
-        clean_lines.append(line)
-        
-    return "\n".join(clean_lines).strip()
+            if re.match(rf"^{_SIGN_OFF},\s*\w+( \w+)?\.?$", text, re.I) and _is_signature(lines[i + 1:]):
+                break
+        kept.append(line)
+    return "\n".join(kept).strip()
 
 
-def detect_reply_intent(subject: str, body: str) -> Tuple[str, float]:
+def _menu_answer(text: str, sent: str) -> Optional[str]:
+    """Read "2" or "Option 2" against the numbered choices in the email they are answering."""
+    choices = dict(re.findall(r"(?m)^\s*(\d)[.)]\s+(.+)$", sent or ""))
+    picked = re.match(r"^\W*(?:option |number |no\.? ?|#)?(\d)\b(?![:/%]|\s*(am|pm)\b)", text.strip(), re.I)
+    if not picked or picked.group(1) not in choices:
+        return None
+    declined = re.search(r"\b(neither|none|no thanks|not now|not interested)\b", choices[picked.group(1)], re.I)
+    return "NOT_INTERESTED" if declined else "INTERESTED"
+
+
+def detect_reply_intent(subject: str, body: str, sent: str = "") -> Tuple[str, float]:
     """
-    Analyse reply text and return (intent, confidence).
-    Intent: OOO | NOT_INTERESTED | INTERESTED | MEETING_BOOKED | WRONG_PERSON | REPLIED
-    Confidence: 0.0–1.0
+    Return (intent, confidence). Only the person's own words count: the subject is ours,
+    so it is used solely to spot automatic replies. `sent` is the email being answered.
     """
-    cleaned_body = strip_reply_thread(body)
-    text = f"{subject} {cleaned_body}".lower()
+    text = strip_reply_thread(body).lower().replace("’", "'")
 
-    # Check patterns in priority order
-    checks = [
-        ("OUT_OF_OFFICE",  OOO_PATTERNS,           0.9),
-        ("MEETING_BOOKED", MEETING_PATTERNS,        0.85),
+    def has(patterns):
+        return any(re.search(p, text, re.M) for p in patterns)
+
+    # Mail apps send the unsubscribe button as a message with only this subject.
+    if has(OPT_OUT_PATTERNS) or re.match(r"^\W*(unsubscribe|stop|remove me)\W*$", subject or "", re.I):
+        return "OPTED_OUT", 0.95
+    if re.search(OOO_SUBJECT, subject or "", re.I) or has(OOO_PATTERNS):
+        return "OUT_OF_OFFICE", 0.9
+    if picked := _menu_answer(text, sent):
+        return picked, 0.95
+    if has(SOURCE_PATTERNS):
+        return "REPLIED", 0.5
+    for intent, patterns, confidence in (
+        ("WRONG_PERSON", WRONG_PERSON_PATTERNS, 0.85),
+        ("NOT_NOW", NOT_NOW_PATTERNS, 0.8),
         ("NOT_INTERESTED", NOT_INTERESTED_PATTERNS, 0.85),
-        ("INTERESTED",     INTERESTED_PATTERNS,     0.75),
-        ("WRONG_PERSON",   WRONG_PERSON_PATTERNS,   0.8),
-    ]
-
-    for intent, patterns, confidence in checks:
-        for pattern in patterns:
-            if re.search(pattern, text, re.IGNORECASE):
-                logger.info(f"Detected intent '{intent}' via pattern: {pattern!r}")
-                return intent, confidence
-
+        ("REFERRAL", REFERRAL_PATTERNS, 0.8),
+        ("MEETING_BOOKED", MEETING_PATTERNS, 0.85),
+        ("INTERESTED", INTERESTED_PATTERNS, 0.75),
+    ):
+        if has(patterns):
+            return intent, confidence
     return "REPLIED", 0.5
+
+
+def return_date(text: str, today: date) -> date:
+    """When to come back to someone who said "not now" or is away. A bare month means its first Monday;
+    weekends move to Monday."""
+    text = text.lower()
+    names = _MONTHS.split("|")
+    found = None
+    hit = (re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? ({_MONTHS})\b", text)
+           or re.search(rf"\b({_MONTHS}) (\d{{1,2}})(?:st|nd|rd|th)?\b", text))
+    if hit:
+        day, month = hit.groups() if hit.group(1).isdigit() else hit.groups()[::-1]
+        month = names.index(month) + 1
+        try:
+            found = date(today.year, month, int(day))
+            if found < today:
+                found = date(today.year + 1, month, int(day))
+        except ValueError:
+            pass
+    elif hit := re.search(rf"\b(?:in|until|till|after|from|during) ({_MONTHS})\b", text):
+        month = names.index(hit.group(1)) + 1
+        found = date(today.year + (month <= today.month), month, 1)
+        found += timedelta(days=-found.weekday() % 7)
+    elif "next year" in text:
+        found = date(today.year + 1, 1, 1)
+        found += timedelta(days=-found.weekday() % 7)
+    elif "next quarter" in text:
+        month = (today.month - 1) // 3 * 3 + 4
+        found = date(today.year + (month > 12), (month - 1) % 12 + 1, 1)
+        found += timedelta(days=-found.weekday() % 7)
+    elif "next month" in text:
+        found = date(today.year + (today.month == 12), today.month % 12 + 1, 1)
+        found += timedelta(days=-found.weekday() % 7)
+    elif "next week" in text:
+        found = today + timedelta(days=7)
+    found = found or today + timedelta(days=31)
+    return found + timedelta(days=max(0, 7 - found.weekday()) if found.weekday() > 4 else 0)
 
 
 def _map_intent_to_status(intent: str) -> LeadStatus:
@@ -218,6 +296,10 @@ def _map_intent_to_status(intent: str) -> LeadStatus:
         "INTERESTED":     LeadStatus.INTERESTED,
         "WRONG_PERSON":   LeadStatus.WRONG_PERSON,
         "NOT_INTERESTED": LeadStatus.NOT_INTERESTED,
+        "OPTED_OUT":      LeadStatus.UNSUBSCRIBED,
+        # Still open conversations: a person decides what happens next.
+        "NOT_NOW":        LeadStatus.REPLIED,
+        "REFERRAL":       LeadStatus.REPLIED,
         "REPLIED":        LeadStatus.REPLIED,
     }
     return mapping.get(intent, LeadStatus.REPLIED)
@@ -340,10 +422,10 @@ def process_message(db, account, raw):
                 continue
         except (TypeError, ValueError, AttributeError):
             pass
-        intent, _ = detect_reply_intent(subject, strip_reply_thread(body))
+        answered = _answered_event(db, lead, account, refs)
+        step = db.get(SequenceStep, answered.sequence_step_id) if answered and answered.sequence_step_id else None
+        intent, _ = detect_reply_intent(subject, body, step.body if step else "")
         status = _map_intent_to_status(intent)
-        if re.search(r"(?im)^\s*(?:stop[.! ]*$|unsubscribe|remove me|opt out|do not contact)", strip_reply_thread(body)):
-            status = LeadStatus.UNSUBSCRIBED
         if bounce:
             status = LeadStatus.BOUNCED
             account.bounces_this_week += 1
@@ -358,13 +440,26 @@ def process_message(db, account, raw):
         cancel_pending_emails_for_lead(db, lead.id, "bounce" if bounce else "reply")
         from app.services.workspace import on_reply
         on_reply(db, lead, status)
-        _log_event(db, lead, account, EmailEventType.BOUNCED if bounce else EmailEventType.REPLIED)
+        if not bounce and intent in ("NOT_NOW", "OUT_OF_OFFICE"):
+            from app.services.workspace import come_back
+            come_back(db, lead, intent, return_date(strip_reply_thread(body), date.today()))
+        _log_event(db, lead, account, EmailEventType.BOUNCED if bounce else EmailEventType.REPLIED,
+                   answered.sequence_step_id if answered else None)
         _store_message_if_new(db, lead, subject, body, mid)
         db.flush()
 
 
-def _log_event(db, lead, account, event_type):
+def _answered_event(db, lead, account, refs):
+    """The sent email this message responds to: the one it references, else the latest."""
+    sent = db.query(EmailEvent).filter_by(lead_id=lead.id, email_account_id=account.id,
+                                          event_type=EmailEventType.SENT)
+    exact = sent.filter(EmailEvent.message_id.in_(refs)).first() if refs else None
+    return exact or sent.order_by(EmailEvent.timestamp.desc()).first()
+
+
+def _log_event(db, lead, account, event_type, step_id=None):
     event = EmailEvent(
+        sequence_step_id=step_id,
         lead_id=lead.id,
         campaign_id=lead.campaign_id,
         email_account_id=account.id,
@@ -415,13 +510,21 @@ def _decode_header_value(value: str) -> str:
     return " ".join(result)
 
 
+def _decode(part) -> str:
+    raw = part.get_payload(decode=True) or b""
+    try:
+        return raw.decode(part.get_content_charset() or "utf-8")
+    except (LookupError, UnicodeDecodeError):
+        return raw.decode("utf-8", errors="replace")
+
+
 def _extract_body(email_message) -> str:
     body = ""
     if email_message.is_multipart():
         for part in email_message.walk():
             if part.get_content_type() == "text/plain":
                 try:
-                    body = part.get_payload(decode=True).decode("utf-8", errors="replace")
+                    body = _decode(part)
                     break
                 except Exception:
                     pass
@@ -429,7 +532,7 @@ def _extract_body(email_message) -> str:
             for part in email_message.walk():
                 if part.get_content_type() == "text/html":
                     try:
-                        html_body = part.get_payload(decode=True).decode("utf-8", errors="replace")
+                        html_body = _decode(part)
                         body = clean_html(html_body)
                         break
                     except Exception:
@@ -439,7 +542,7 @@ def _extract_body(email_message) -> str:
         try:
             raw_payload = email_message.get_payload(decode=True)
             if raw_payload:
-                decoded = raw_payload.decode("utf-8", errors="replace")
+                decoded = _decode(email_message)
                 if content_type == "text/html":
                     body = clean_html(decoded)
                 else:
