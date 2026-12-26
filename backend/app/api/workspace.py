@@ -12,7 +12,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models import (User, Lead, Campaign, CampaignStatus, LeadStatus, EmailAccount, EmailEvent,
         EmailEventType, ScheduledEmail, InboxCursor, Conversation, Suppression, Dispatch, SequenceStep)
-from app.services.campaign_engine import SHARED_DOMAINS
+from app.services.campaign_engine import firm_links, is_public
 from app.services.safety import blocked, suppress
 from app.services.campaign_engine import utc, eligible_at, window
 from app.models.workspace import Contact, Audit, Preferences, QueueReview
@@ -84,7 +84,7 @@ def domains(db:Session=DB,user:User=AUTH):
     names={a.email.rpartition("@")[2].lower() for a in db.query(EmailAccount).filter_by(owner_id=user.id)}
     if settings.DEMO:
         return [dict(domain=n,spf="v=spf1 sample",dmarc="v=DMARC1 sample") for n in sorted(names)]
-    return [dict(domain=n,free=True) if n in SHARED_DOMAINS else desk.domain_records(n) for n in sorted(names)]
+    return [dict(domain=n,free=True) if is_public(n) else desk.domain_records(n) for n in sorted(names)]
 
 
 @router.get("/inbox")
@@ -181,12 +181,13 @@ def overview(db:Session=DB,user:User=AUTH):
             due=eligible_at(lead,st).replace(tzinfo=ZoneInfo('UTC')).astimezone(tz).date()
             demand[max(0,(due-today).days)]+=1
     checks=verify.known(db,uid)
+    links=firm_links(db,uid)
     contacts=[]
     for p in db.query(Contact).filter_by(owner=uid).order_by(Contact.updated.desc(),Contact.id.desc()):
         fields,firm=facts.get(p.email,({},p.company))
         verdict=checks.get(p.email,("unchecked","Not checked yet"))
         points,why=desk.fit({"evidence":p.evidence,"personalization":p.opener,**fields,"bouncer_status":"deliverable" if verdict[0]=="valid" else ""})
-        contacts.append(dict(check=verdict[0],check_note=verdict[1],fit=points,why=why,firm=desk.firm_key(p.email,p.company or firm),role=str(fields.get("role") or ""),
+        contacts.append(dict(check=verdict[0],check_note=verdict[1],fit=points,why=why,firm=links.key(p.email,p.company or firm),role=str(fields.get("role") or ""),
             workflow=str(fields.get("workflow") or fields.get("suggested_workflow") or ""),id=p.id,name=p.name,email=p.email,company=p.company,tags=p.tags,value=p.value,
             due=p.due,hold=p.hold,stage=p.stage,score=score(p),permitted=bool(p.permission),suppressed=suppressed.get(p.email),
             memberships=memberships[p.email]))

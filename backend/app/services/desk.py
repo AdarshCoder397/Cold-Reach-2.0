@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 from app.models import (Campaign, CampaignStatus, Conversation, Dispatch, EmailEvent, EmailEventType,
                         InboxCursor, Lead, LeadStatus, MessageDirection, Suppression)
 from app.models.workspace import Contact
-from app.services.campaign_engine import SHARED_DOMAINS, firm_key, limits, utc
+from app.services.campaign_engine import FirmLinks, firm_links, is_public, limits, utc
 from app.services.reply_detector import detect_reply_intent, strip_reply_thread
 
 POSITIVE = (LeadStatus.INTERESTED, LeadStatus.MEETING_BOOKED)
@@ -76,10 +76,11 @@ def rendered(lead):
 
 # ── Launch check ─────────────────────────────────────────────────────────────
 
-def forecast(leads, c, now):
+def forecast(leads, c, now, links=None):
     """Sending days needed for first emails, allowing for limits and one person per firm."""
     per_day = limits(c)[False]
-    firms = Counter(firm_key(l.email, l.company) or l.email for l in leads if l.status == LeadStatus.NEW)
+    links = links or FirmLinks((l.email, l.company) for l in leads)
+    firms = Counter(links.key(l.email, l.company) or l.email for l in leads if l.status == LeadStatus.NEW)
     waiting, deepest = sum(firms.values()), max(firms.values(), default=0)
     days = math.ceil(waiting / per_day) if per_day else 0
     active = [d for d, on in (c.active_days or {}).items() if on] or ["x"] * 7
@@ -124,7 +125,7 @@ def launch_check(db, c):
         failing = [a.email for a in accounts if (cur := db.get(InboxCursor, a.id)) and cur.error]
         if failing:
             check("block", f"{len(failing)} inboxes cannot be checked for replies", "Fix the sign-in before sending.", failing)
-        free = [a.email for a in accounts if a.email.rpartition("@")[2].lower() in SHARED_DOMAINS]
+        free = [a.email for a in accounts if is_public(a.email.rpartition("@")[2].lower())]
         if free:
             check("warn", f"{len(free)} of {len(accounts)} inboxes use a free address",
                   "Prospects see a personal address, not your company. Free accounts can also be limited for cold outreach. "
@@ -164,6 +165,7 @@ def launch_check(db, c):
             check("warn", "Copy could be tighter", ". ".join(n for n in notes if n))
 
     fresh = [l for l in leads if l.status == LeadStatus.NEW and l.email.lower() not in blocked]
+    links = firm_links(db, c.owner_id)
     if fresh:
         verdicts = known(db, c.owner_id)
         tally = Counter(verdicts.get(l.email.lower(), ("unchecked",))[0] for l in fresh)
@@ -182,12 +184,12 @@ def launch_check(db, c):
         check("confirm" if missing else "ok", f"{missing} people have no permission record" if missing
               else "Permission recorded for everyone",
               "Several countries, the UAE included, may require consent before marketing email. Take qualified advice." if missing else "")
-        shared = Counter(firm_key(l.email, l.company) or l.email for l in fresh)
+        shared = Counter(links.key(l.email, l.company) or l.email for l in fresh)
         crowded = sum(n for n in shared.values() if n > 1)
         if crowded:
             check("ok", f"{crowded} people share a firm with someone else", "They will be contacted one at a time, 14 days apart.")
     return dict(checks=checks, ready=not any(x["level"] == "block" for x in checks),
-                forecast=forecast(fresh, c, datetime.utcnow()))
+                forecast=forecast(fresh, c, datetime.utcnow(), links))
 
 
 # ── Variant results ──────────────────────────────────────────────────────────

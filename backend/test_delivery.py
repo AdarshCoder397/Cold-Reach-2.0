@@ -115,6 +115,35 @@ class Delivery(Seeded):
             ("e@gmail.com", "", N, None), ("f@gmail.com", "", N, None)),
             ["a@acme.ae", "c@gmail.com", "e@gmail.com", "f@gmail.com"])
 
+    def test_work_and_personal_addresses_at_one_firm_are_colleagues(self):
+        N = LeadStatus.NEW
+        self.assertEqual(self.firm(("a@bay.ae", "Bay Homes", N, None), ("b@gmail.com", "Bay Homes L.L.C", N, None),
+            ("c@hotmail.co.uk", "Bay Homes Real Estate Brokers", N, None), ("d@gmail.com", "Bay Villas", N, None)),
+            ["a@bay.ae", "d@gmail.com"])
+
+    def test_colleagues_link_through_a_third_person(self):
+        """The firm's name differs between rows, but one row carries both the domain and the other name."""
+        N = LeadStatus.NEW
+        self.assertEqual(self.firm(("a@bay.ae", "Bay Group", N, None), ("b@bay.ae", "Bay Homes", N, None),
+            ("c@gmail.com", "Bay Homes", N, None), ("d@gmail.com", "Bay Group", N, None)), ["a@bay.ae"])
+
+    def test_strangers_on_regional_public_mail_are_not_colleagues(self):
+        N = LeadStatus.NEW
+        self.assertEqual(self.firm(("a@hotmail.co.uk", "One Homes", N, None), ("b@hotmail.co.uk", "Two Homes", N, None),
+            ("c@mail.ru", "", N, None), ("d@mail.ru", "", N, None)),
+            ["a@hotmail.co.uk", "b@hotmail.co.uk", "c@mail.ru", "d@mail.ru"])
+
+    def test_reply_from_personal_address_stops_queued_work_address(self):
+        self.firm(("a@gmail.com", "Bay Homes", LeadStatus.CONTACTED, 60), ("b@bay.ae", "Bay Homes LLC", LeadStatus.NEW, None))
+        self.assertEqual(self.db.query(ScheduledEmail).filter_by(is_cancelled=False).count(), 1)
+        self.db.query(ScheduledEmail).update(dict(scheduled_for=self.now))
+        self.db.query(Lead).filter_by(email="a@gmail.com").update(dict(status=LeadStatus.REPLIED))
+        self.db.commit()
+        settings.LIVE_SEND = True
+        send_due_emails.run()
+        self.assertNotIn("b@bay.ae", [m["To"] for m in self.sent_messages()])
+        self.assertEqual(self.db.query(ScheduledEmail).one().cancel_reason, "colleague_active")
+
     def test_firm_rule_can_be_switched_off(self):
         from app.models.workspace import Preferences
         N = LeadStatus.NEW

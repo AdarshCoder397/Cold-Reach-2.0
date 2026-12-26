@@ -226,13 +226,55 @@ ANSWERED = {LeadStatus.REPLIED, LeadStatus.INTERESTED, LeadStatus.MEETING_BOOKED
             LeadStatus.UNSUBSCRIBED, LeadStatus.OPTED_OUT, LeadStatus.DO_NOT_CONTACT}
 
 
-def firm_key(address, company):
-    """Colleagues share a mail domain. On public mail services, fall back to the firm's name."""
-    domain = address.strip().lower().rpartition("@")[2]
-    if domain not in SHARED_DOMAINS:
-        return domain
-    name = re.sub(r"\b(llc|l\.l\.c|ltd|limited|inc|fzco|fze|fz)\b|[^\w\s]", " ", (company or "").lower())
-    return "name:" + " ".join(name.split()) if name.strip() else None
+PUBLIC_MAIL = re.compile(r"(yahoo|ymail|rocketmail|hotmail|outlook|live|windowslive|msn|aol|gmx|yandex|zoho)"
+                         r"\.(com?\.)?[a-z]{2,3}|(mail|inbox|list|bk)\.ru")
+LEGAL = re.compile(r"\b(l\s?l\s?c|s\s?o\s?c|ltd|limited|inc|fzco|fze|fz|dmcc)\b")
+
+
+def is_public(domain):
+    """Anyone can have an address here, so the domain says nothing about where they work."""
+    return domain in SHARED_DOMAINS or bool(PUBLIC_MAIL.fullmatch(domain))
+
+
+def firm_name(company):
+    """The name without legal and trade endings, so "Bay Homes Real Estate Brokers LLC" matches "Bay Homes"."""
+    name = re.sub(r"[^\w\s]", " ", re.sub(r"[.'’]", "", (company or "").lower().replace("&", " and ")))
+    full = " ".join(LEGAL.sub(" ", name).split())
+    short = re.sub(r"\s(brokers?|brokerage)$", "", full)
+    short = re.sub(r"\sbuying and selling$", "", short)
+    return re.sub(r"\s(real estate|realestate)$", "", short)
+
+
+class FirmLinks:
+    """Groups people into firms by work domain or firm name, joining the two wherever one person has both."""
+    def __init__(self, people):
+        self.parent = {}
+        for address, company in people:
+            marks = self.marks(address, company)
+            for mark in marks:
+                self.parent.setdefault(mark, mark)
+            if len(marks) == 2:
+                first, second = sorted(map(self.root, marks))
+                self.parent[second] = first
+
+    @staticmethod
+    def marks(address, company):
+        domain, name = address.strip().lower().rpartition("@")[2], firm_name(company)
+        return ([] if is_public(domain) else ["domain:" + domain]) + (["name:" + name] if name else [])
+
+    def root(self, mark):
+        while self.parent.get(mark, mark) != mark:
+            mark = self.parent[mark]
+        return mark
+
+    def key(self, address, company):
+        """The same value for everyone at a firm, or None when nothing says where they work."""
+        marks = self.marks(address, company)
+        return self.root(marks[0]) if marks else None
+
+
+def firm_links(db, owner):
+    return FirmLinks(db.query(Lead.email, Lead.company).join(Campaign).filter(Campaign.owner_id == owner).order_by(Lead.id))
 
 
 class Firms:
@@ -242,17 +284,20 @@ class Firms:
         self.enabled = ONE_PER_FIRM and enabled
         if not self.enabled:
             return
+        self.links = firm_links(db, owner)
         rows = db.query(Lead.email, Lead.company, Lead.status, Lead.contacted_at).join(Campaign).filter(
             Campaign.owner_id == owner, Lead.status != LeadStatus.NEW)
         for address, company, status, contacted in rows:
             self.add(address, company, status, contacted)
 
     def add(self, address, company, status, contacted):
-        if self.enabled and (key := firm_key(address, company)):
+        if self.enabled and (key := self.links.key(address, company)):
             self.people.setdefault(key, []).append((address.lower(), status, contacted))
 
     def busy(self, lead, follow):
-        for address, status, contacted in self.people.get(firm_key(lead.email, lead.company), ()):
+        if not self.enabled:
+            return False
+        for address, status, contacted in self.people.get(self.links.key(lead.email, lead.company), ()):
             if address == lead.email.lower():
                 continue
             if status in ANSWERED:
